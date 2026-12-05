@@ -116,7 +116,7 @@ jobs:
           cp "${RUNNER_TEMP}/wasm/treedb.wasm" "${RUNNER_TEMP}/release/treedb.wasm"
           (
             cd "${RUNNER_TEMP}/release"
-            sha256sum formal-papers-treedb.tar.gz manifest.json treedb.wasm > SHA256SUMS
+            sha256sum formal-papers-treedb.tar.gz formal-papers-meta.tar.gz manifest.json treedb.wasm > SHA256SUMS
             cat SHA256SUMS
           )
 
@@ -135,17 +135,20 @@ jobs:
           m = json.load(open(sys.argv[1]))
           out, sha = sys.argv[2], sys.argv[3]
           pack_mb = m.get("pack_bytes", 0) / (1024 * 1024)
+          meta_mb = m.get("meta_bytes", 0) / (1024 * 1024)
           idx_mb = m.get("index_db_bytes", 0) / (1024 * 1024)
+          segs = m.get("remote_segments", [])
           notes = textwrap.dedent(f"""\
           # Formal Papers TreeDB Search Index (`treedb-index-latest`)
 
-          Automated TreeDB index built from commit `{sha[:12]}` for browser WASM + OPFS search.
+          Automated TreeDB index built from commit `{sha[:12]}` for browser WASM + OPFS lazy HTTP Range search.
 
           - **Files indexed:** {m.get("total_files", 0):,}
           - **Declarations indexed:** {m.get("total_decls", 0):,}
           - **Megatheorems / corollaries:** {m.get("megatheorem_count", 0):,}
           - **Annotated declarations:** {m.get("annotated_count", 0):,}
-          - **Compressed TreeDB pack:** `{pack_mb:.2f} MiB` (`index.db`: `{idx_mb:.2f} MiB`)
+          - **Browser lazy-boot meta pack:** `{meta_mb:.2f} MiB` (`index.db`: `{idx_mb:.2f} MiB`, `{len(segs)}` remote HTTP Range segments)
+          - **Full offline TreeDB pack:** `{pack_mb:.2f} MiB`
           - **Live search UI:** https://snissn.github.io/formal-papers/
           """)
           open(out, "w").write(notes)
@@ -157,6 +160,7 @@ jobs:
               --notes-file "${RUNNER_TEMP}/release-notes.md"
             gh release upload "${TAG}" \
               "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
+              "${RUNNER_TEMP}/release/formal-papers-meta.tar.gz" \
               "${RUNNER_TEMP}/release/manifest.json" \
               "${RUNNER_TEMP}/release/treedb.wasm" \
               "${RUNNER_TEMP}/release/SHA256SUMS" \
@@ -164,6 +168,7 @@ jobs:
           else
             gh release create "${TAG}" \
               "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
+              "${RUNNER_TEMP}/release/formal-papers-meta.tar.gz" \
               "${RUNNER_TEMP}/release/manifest.json" \
               "${RUNNER_TEMP}/release/treedb.wasm" \
               "${RUNNER_TEMP}/release/SHA256SUMS" \
@@ -171,22 +176,23 @@ jobs:
               --notes-file "${RUNNER_TEMP}/release-notes.md"
           fi
 
-      - name: Stage static site + release pack for GitHub Pages
+      - name: Stage static site + lazy meta-pack & HTTP Range segments for GitHub Pages
         run: |
           SITE="${RUNNER_TEMP}/site"
           rm -rf "${SITE}"
           mkdir -p "${SITE}/release" "${SITE}/wasm"
           cp web/index.html web/styles.css web/app.js web/worker.js web/opfs.js web/favicon.svg "${SITE}/"
-          ln "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" "${SITE}/release/formal-papers-treedb.tar.gz"
+          ln "${RUNNER_TEMP}/release/formal-papers-meta.tar.gz" "${SITE}/release/formal-papers-meta.tar.gz"
           ln "${RUNNER_TEMP}/release/manifest.json" "${SITE}/release/manifest.json"
           ln "${RUNNER_TEMP}/release/SHA256SUMS" "${SITE}/release/SHA256SUMS"
+          cp -al "${RUNNER_TEMP}/release/segments" "${SITE}/release/segments"
           ln "${RUNNER_TEMP}/wasm/treedb.wasm" "${SITE}/wasm/treedb.wasm"
           ln "${RUNNER_TEMP}/wasm/wasm_exec.js" "${SITE}/wasm/wasm_exec.js"
           touch "${SITE}/.nojekyll"
           SITE_MB=$(du -sm "${SITE}" | awk '{print $1}')
           echo "Staged GitHub Pages artifact size: ${SITE_MB} MiB"
-          if [ "${SITE_MB}" -gt 150 ]; then
-            echo "ERROR: staged site (${SITE_MB} MiB) exceeds 150 MiB budget" >&2
+          if [ "${SITE_MB}" -gt 350 ]; then
+            echo "ERROR: staged site (${SITE_MB} MiB) exceeds 350 MiB budget" >&2
             exit 1
           fi
 
