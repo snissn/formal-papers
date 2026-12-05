@@ -51,6 +51,10 @@ body {
   overflow-x: hidden;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 main {
   flex: 1 0 auto;
 }
