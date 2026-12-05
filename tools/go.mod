@@ -2,7 +2,7 @@ module github.com/snissn/formal-papers/tools
 
 go 1.26.0
 
-require github.com/snissn/gomap v0.0.0
+require github.com/snissn/gomap v0.6.2-0.20261205190116-fc572a5d1c70
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -15,5 +15,3 @@ require (
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	golang.org/x/sys v0.41.0 // indirect
 )
-
-replace github.com/snissn/gomap => /Users/michaelseiler/dev/snissn/.worktrees/gomap-6135-wasm
