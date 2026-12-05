@@ -31,9 +31,10 @@ type parsedFileResult struct {
 	err     error
 }
 
-// selectFileDecls keeps all landmark declarations (structure, class, inductive,
-// abbrev, megatheorem, axiom, explicitly annotated decls) and fills up to
-// maxPerFile with defs and documented theorems/lemmas in source order.
+// selectFileDecls keeps all landmark type/megatheorem declarations (structure,
+// class, inductive, abbrev, megatheorem, axiom) and fills up to maxPerFile
+// prioritizing explicitly annotated decls, defs, and documented theorems/lemmas
+// in source order.
 func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 	if maxPerFile <= 0 || len(decls) <= maxPerFile {
 		return decls
@@ -46,7 +47,7 @@ func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 			keep[i] = true
 			kept++
 		default:
-			if d.Mega || len(d.Refs) > 0 {
+			if d.Mega {
 				keep[i] = true
 				kept++
 			}
@@ -64,6 +65,8 @@ func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 			kept++
 		}
 	}
+	fillPass(func(d leanparse.Decl) bool { return len(d.Refs) > 0 && d.Kind == "def" })
+	fillPass(func(d leanparse.Decl) bool { return len(d.Refs) > 0 })
 	fillPass(func(d leanparse.Decl) bool { return d.Kind == "def" && d.Doc != "" })
 	fillPass(func(d leanparse.Decl) bool { return d.Kind == "def" })
 	fillPass(func(d leanparse.Decl) bool { return (d.Kind == "theorem" || d.Kind == "lemma") && d.Doc != "" })
