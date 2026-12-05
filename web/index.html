@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Formal Papers &amp; PaperLib Search — Powered by TreeDB WASM</title>
+  <meta name="description" content="Instant zero-server search across Lean 4 declarations, megatheorems, carriers, and literature citations in snissn/formal-papers &amp; PaperLib, powered by TreeDB WASM + OPFS.">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&display=swap">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-app-state="booting">
+  <header class="site-header">
+    <div class="rail header-inner">
+      <a class="brand" href="./" id="brand-reset" aria-label="Formal Papers Search home">
+        <svg class="brand-icon" width="32" height="32" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M14 53C18.5 56 24.8 57.2 32 57.2C39.2 57.2 45.5 56 50 53" class="mk-trunk" stroke-width="4.4" stroke-linecap="round"/>
+          <path d="M19 59C22.6 60.8 27 61.5 32 61.5C37 61.5 41.4 60.8 45 59" class="mk-branch" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M32 53V22" class="mk-trunk" stroke-width="4.4" stroke-linecap="round"/>
+          <path d="M32 44C32 37.5 15.5 39 14.5 34" class="mk-branch" stroke-width="3.8" stroke-linecap="round"/>
+          <path d="M32 44C32 37.5 48.5 39 49.5 34" class="mk-branch" stroke-width="3.8" stroke-linecap="round"/>
+          <ellipse cx="32" cy="8" rx="12.8" ry="3.0" class="mk-leaf"/>
+          <path d="M19.2 10.2V13.9A12.8 3 0 0 0 44.8 13.9V10.2A12.8 3 0 0 1 19.2 10.2Z" class="mk-leaf"/>
+          <path d="M19.2 16.1V19.8A12.8 3 0 0 0 44.8 19.8V16.1A12.8 3 0 0 1 19.2 16.1Z" class="mk-leaf"/>
+          <ellipse cx="14.5" cy="22.5" rx="10.6" ry="2.5" class="mk-leaf"/>
+          <path d="M3.9 24.5V27.8A10.6 2.5 0 0 0 25.1 27.8V24.5A10.6 2.5 0 0 1 3.9 24.5Z" class="mk-leaf"/>
+          <path d="M3.9 29.8V33.1A10.6 2.5 0 0 0 25.1 33.1V29.8A10.6 2.5 0 0 1 3.9 29.8Z" class="mk-leaf"/>
+          <ellipse cx="49.5" cy="22.5" rx="10.6" ry="2.5" class="mk-leaf"/>
+          <path d="M38.9 24.5V27.8A10.6 2.5 0 0 0 60.1 27.8V24.5A10.6 2.5 0 0 1 38.9 24.5Z" class="mk-leaf"/>
+          <path d="M38.9 29.8V33.1A10.6 2.5 0 0 0 60.1 33.1V29.8A10.6 2.5 0 0 1 38.9 29.8Z" class="mk-leaf"/>
+        </svg>
+        <span class="brand-wordmark"><strong>TreeDB</strong> <span class="brand-sep" aria-hidden="true">&times;</span> Formal Papers</span>
+      </a>
+
+      <nav class="header-nav" aria-label="External links">
+        <a href="https://github.com/snissn/formal-papers" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a id="header-release-link" href="https://github.com/snissn/formal-papers/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release Pack</a>
+        <a href="https://treedb.dev" target="_blank" rel="noopener noreferrer">treedb.dev</a>
+      </nav>
+
+      <div class="header-status">
+        <span id="status-pill" class="status-pill status-pill--syncing tabular" role="status" aria-live="polite">Initializing&hellip;</span>
+        <button id="resync-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Clear browser OPFS cache and re-download the latest TreeDB index pack">Re-sync</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="rail hero-inner">
+        <p class="eyebrow">PAPERLIB &middot; LEAN 4 FORMAL MATHEMATICS</p>
+        <h1 class="hero-title">Search Formal Papers &amp; PaperLib locally in milliseconds.</h1>
+        <p class="hero-sub">Zero backend servers. The full Lean 4 declaration index streams once into browser OPFS and runs natively inside TreeDB&rsquo;s <code>js/wasm</code> B+Tree engine.</p>
+      </div>
+    </section>
+
+    <section class="search-band" aria-label="Search PaperLib declarations">
+      <div class="rail search-band-inner">
+        <form class="search-form" id="search-form" role="search" autocomplete="off">
+          <div class="search-input-wrap">
+            <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7.5"/>
+              <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/>
+            </svg>
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              name="q"
+              placeholder="Search theorems, definitions, carriers, modules, or citations&hellip;"
+              aria-label="Search Lean 4 declarations"
+              spellcheck="false"
+              autocomplete="off"
+              disabled
+            >
+            <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>&times;</button>
+            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+          </div>
+        </form>
+
+        <div class="example-row" aria-label="Example queries">
+          <span class="example-label">Try:</span>
+          <button class="chip-btn" type="button" data-example="LeibnizAlgebra">LeibnizAlgebra</button>
+          <button class="chip-btn" type="button" data-example="HorvitzThompson">HorvitzThompson</button>
+          <button class="chip-btn" type="button" data-example="AbelIteration">AbelIteration</button>
+          <button class="chip-btn" type="button" data-example="megatheorem">megatheorem</button>
+          <button class="chip-btn" type="button" data-example="subgaussian">subgaussian</button>
+          <button class="chip-btn" type="button" data-example="coboundary">coboundary</button>
+        </div>
+
+        <div id="hydration-panel" class="hydration-panel" role="status" aria-live="polite">
+          <div class="hydration-head">
+            <span id="hydration-label" class="hydration-label">Loading index manifest&hellip;</span>
+            <span id="hydration-meta" class="hydration-meta tabular"></span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="hydration-bar" class="progress-fill" style="width: 6%"></div>
+          </div>
+        </div>
+
+        <div id="stat-tray" class="stat-tray" hidden>
+          <div class="stat-cell">
+            <span class="stat-label">Declarations</span>
+            <strong id="stat-decls" class="stat-val tabular">&mdash;</strong>
+          </div>
+          <div class="stat-cell">
+            <span class="stat-label">Lean Files</span>
+            <strong id="stat-files" class="stat-val tabular">&mdash;</strong>
+          </div>
+          <div class="stat-cell">
+            <span class="stat-label">Math Areas</span>
+            <strong id="stat-areas" class="stat-val tabular">&mdash;</strong>
+          </div>
+          <div class="stat-cell">
+            <span class="stat-label">Megatheorems</span>
+            <strong id="stat-megas" class="stat-val tabular">&mdash;</strong>
+          </div>
+          <div class="stat-cell stat-cell--meta">
+            <span class="stat-label">Indexed Commit</span>
+            <span class="stat-links">
+              <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/formal-papers" target="_blank" rel="noopener noreferrer">&mdash;</a>
+              <span class="stat-dot" aria-hidden="true">&middot;</span>
+              <a id="stat-release" class="link-action" href="https://github.com/snissn/formal-papers/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="error-banner" class="rail error-banner-wrap" hidden role="alert">
+      <div class="tactile-card error-banner">
+        <div class="error-banner-body">
+          <p class="eyebrow error-eyebrow" id="error-code">INDEX ERROR</p>
+          <h2 id="error-title" class="error-title">Unable to initialize TreeDB OPFS index</h2>
+          <p id="error-message" class="error-message"></p>
+        </div>
+        <div class="error-actions">
+          <button id="error-retry-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Retry</button>
+          <button id="error-clear-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Clear OPFS Cache</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="rail workspace" aria-label="Search filters and results">
+      <aside id="facet-rail" class="facet-rail" aria-label="Search filters">
+        <div class="tactile-card facet-card">
+          <div class="facet-card-head">
+            <h2 class="facet-heading">Filters</h2>
+            <button id="reset-filters-btn" class="link-reset" type="button" hidden>Reset all</button>
+          </div>
+
+          <div class="facet-group">
+            <label class="facet-group-label" for="sort-select">Sort order</label>
+            <select id="sort-select" class="tactile-select">
+              <option value="relevance">Relevance</option>
+              <option value="name">Name (A&ndash;Z)</option>
+              <option value="area">Mathematical Area</option>
+            </select>
+          </div>
+
+          <div class="facet-group">
+            <span class="facet-group-label">Quick toggles</span>
+            <label class="toggle-row">
+              <input id="toggle-mega" type="checkbox">
+              <span class="toggle-text">Megatheorems only</span>
+              <span id="count-mega" class="facet-count tabular">0</span>
+            </label>
+            <label class="toggle-row">
+              <input id="toggle-carriers" type="checkbox">
+              <span class="toggle-text">Carriers only</span>
+              <span id="count-carriers" class="facet-count tabular">0</span>
+            </label>
+          </div>
+
+          <div class="facet-group">
+            <span class="facet-group-label">Declaration kind</span>
+            <div id="kind-facets" class="kind-chips" role="group" aria-label="Filter by declaration kind"></div>
+          </div>
+
+          <div class="facet-group">
+            <span class="facet-group-label">Mathematical areas</span>
+            <div id="area-facets" class="area-list" role="group" aria-label="Filter by mathematical area"></div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="results-col">
+        <div class="results-toolbar">
+          <div class="results-summary">
+            <strong id="results-count" class="tabular">Waiting for index&hellip;</strong>
+            <span id="results-timing" class="results-timing tabular"></span>
+          </div>
+          <div class="results-toolbar-right">
+            <div id="active-filter-pills" class="active-pills"></div>
+            <button id="mobile-filter-toggle" class="tactile-btn tactile-btn--secondary tactile-btn--sm mobile-only" type="button" aria-expanded="false" aria-controls="facet-rail">Filters</button>
+          </div>
+        </div>
+
+        <div id="results-list" class="results-list" role="listbox" aria-label="Matching Lean 4 declarations"></div>
+
+        <div id="empty-state" class="tactile-card empty-state" hidden>
+          <h3>No matching declarations</h3>
+          <p>Try broadening your query, removing a facet filter, or searching by short symbol name.</p>
+          <button id="empty-clear-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Clear search &amp; filters</button>
+        </div>
+
+        <div id="load-more-wrap" class="load-more-wrap" hidden>
+          <button id="load-more-btn" class="tactile-btn tactile-btn--secondary" type="button">Load more declarations</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="rail footer-inner">
+      <span>Powered by <a class="link-action" href="https://treedb.dev" target="_blank" rel="noopener noreferrer">TreeDB</a> (<code>js/wasm</code> + OPFS) &middot; Zero server-side queries</span>
+      <span class="footer-shortcuts">Keys: <kbd>/</kbd> search &middot; <kbd>&uarr;</kbd><kbd>&darr;</kbd> select &middot; <kbd>Enter</kbd> inspect &middot; <kbd>Esc</kbd> close</span>
+    </div>
+  </footer>
+
+  <!-- Interactive Detail Inspector Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="inspector-drawer" class="inspector-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-header">
+      <div class="drawer-header-meta">
+        <div id="drawer-badges" class="card-badges"></div>
+        <h2 id="drawer-title" class="drawer-title"></h2>
+        <p id="drawer-breadcrumb" class="drawer-breadcrumb"></p>
+      </div>
+      <button id="drawer-close" class="tactile-btn tactile-btn--secondary tactile-btn--sm drawer-close" type="button" aria-label="Close inspector">Esc &times;</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-actions-bar">
+        <div class="import-snippet">
+          <code id="drawer-import-code"></code>
+          <button id="drawer-copy-import" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Copy import</button>
+        </div>
+        <a id="drawer-github-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub &rarr;</a>
+      </div>
+
+      <section class="drawer-section" id="drawer-sig-section">
+        <h3 class="drawer-section-title">Lean 4 Signature</h3>
+        <pre class="code-panel"><code id="drawer-signature"></code></pre>
+      </section>
+
+      <section class="drawer-section" id="drawer-doc-section" hidden>
+        <h3 class="drawer-section-title">Documentation</h3>
+        <div id="drawer-docstring" class="docstring-box"></div>
+      </section>
+
+      <section class="drawer-section" id="drawer-refs-section" hidden>
+        <h3 class="drawer-section-title">Literature Citations</h3>
+        <ul id="drawer-refs-list" class="refs-list"></ul>
+      </section>
+
+      <section class="drawer-section" id="drawer-source-section">
+        <div class="drawer-section-head">
+          <h3 class="drawer-section-title">Lean 4 Source Context</h3>
+          <span id="drawer-source-file" class="drawer-source-file tabular"></span>
+        </div>
+        <div id="drawer-source-status" class="source-status">Loading source from GitHub&hellip;</div>
+        <div id="drawer-source-code" class="source-viewer" hidden></div>
+      </section>
+
+      <section class="drawer-section" id="drawer-siblings-section">
+        <div class="drawer-section-head">
+          <h3 class="drawer-section-title">Module Declarations</h3>
+          <span id="drawer-siblings-count" class="facet-count tabular"></span>
+        </div>
+        <div id="drawer-siblings-list" class="siblings-list"></div>
+      </section>
+    </div>
+  </aside>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
