@@ -1,0 +1,210 @@
+name: TreeDB Index, Release & Pages
+
+on:
+  pull_request:
+    paths:
+      - "tools/**"
+      - "web/**"
+      - ".github/workflows/treedb-index.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "PaperLib/**"
+      - "annotations/**"
+      - "scripts/canonical_l2_taxonomy.json"
+      - "tools/**"
+      - "web/**"
+      - ".github/workflows/treedb-index.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: treedb-index-pages
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate Go indexer, WASM build & web assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sparse checkout tools and web
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools
+            web
+            .github
+            scripts/canonical_l2_taxonomy.json
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: tools/go.sum
+
+      - name: Run Go tests and vet
+        working-directory: tools
+        env:
+          GOPRIVATE: github.com/snissn/*
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Compile browser TreeDB WASM binary
+        working-directory: tools
+        env:
+          GOPRIVATE: github.com/snissn/*
+        run: |
+          GOOS=js GOARCH=wasm go vet ./treedb-wasm
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o "${RUNNER_TEMP}/treedb.wasm" ./treedb-wasm
+          ls -lh "${RUNNER_TEMP}/treedb.wasm"
+          rm -f "${RUNNER_TEMP}/treedb.wasm"
+
+      - name: Validate web JavaScript syntax
+        run: |
+          node --check web/opfs.js
+          node --check web/worker.js
+          node --check web/app.js
+
+  build-and-index:
+    name: Build TreeDB index, publish Release & stage Pages
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: tools/go.sum
+
+      - name: Build treedb-index CLI and treedb.wasm
+        working-directory: tools
+        env:
+          GOPRIVATE: github.com/snissn/*
+        run: |
+          mkdir -p "${RUNNER_TEMP}/bin" "${RUNNER_TEMP}/wasm" "${RUNNER_TEMP}/release"
+          go build -trimpath -o "${RUNNER_TEMP}/bin/treedb-index" ./treedb-index
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o "${RUNNER_TEMP}/wasm/treedb.wasm" ./treedb-wasm
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "${RUNNER_TEMP}/wasm/wasm_exec.js"
+          ls -lh "${RUNNER_TEMP}/bin/treedb-index" "${RUNNER_TEMP}/wasm/treedb.wasm" "${RUNNER_TEMP}/wasm/wasm_exec.js"
+
+      - name: Index repository with TreeDB and pack release
+        run: |
+          "${RUNNER_TEMP}/bin/treedb-index" build \
+            --repo . \
+            --out "${RUNNER_TEMP}/release" \
+            --work-dir "${RUNNER_TEMP}/treedb-work" \
+            --commit "${GITHUB_SHA}" \
+            --max-pack-mb 95
+          rm -rf "${RUNNER_TEMP}/treedb-work"
+          "${RUNNER_TEMP}/bin/treedb-index" verify \
+            --pack "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
+            --max-pack-mb 95
+          cp "${RUNNER_TEMP}/wasm/treedb.wasm" "${RUNNER_TEMP}/release/treedb.wasm"
+          (
+            cd "${RUNNER_TEMP}/release"
+            sha256sum formal-papers-treedb.tar.gz manifest.json treedb.wasm > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Publish rolling GitHub Release (treedb-index-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="treedb-index-latest"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "${TAG}" "${GITHUB_SHA}"
+          git push -f origin "refs/tags/${TAG}"
+
+          python3 - "${RUNNER_TEMP}/release/manifest.json" "${RUNNER_TEMP}/release-notes.md" "${GITHUB_SHA}" <<'PY'
+          import json, sys, textwrap
+          m = json.load(open(sys.argv[1]))
+          out, sha = sys.argv[2], sys.argv[3]
+          pack_mb = m.get("pack_bytes", 0) / (1024 * 1024)
+          idx_mb = m.get("index_db_bytes", 0) / (1024 * 1024)
+          notes = textwrap.dedent(f"""\
+          # Formal Papers TreeDB Search Index (`treedb-index-latest`)
+
+          Automated TreeDB index built from commit `{sha[:12]}` for browser WASM + OPFS search.
+
+          - **Files indexed:** {m.get("total_files", 0):,}
+          - **Declarations indexed:** {m.get("total_decls", 0):,}
+          - **Megatheorems / corollaries:** {m.get("megatheorem_count", 0):,}
+          - **Annotated declarations:** {m.get("annotated_count", 0):,}
+          - **Compressed TreeDB pack:** `{pack_mb:.2f} MiB` (`index.db`: `{idx_mb:.2f} MiB`)
+          - **Live search UI:** https://snissn.github.io/formal-papers/
+          """)
+          open(out, "w").write(notes)
+          PY
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "TreeDB Search Index (Latest)" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+            gh release upload "${TAG}" \
+              "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
+              "${RUNNER_TEMP}/release/manifest.json" \
+              "${RUNNER_TEMP}/release/treedb.wasm" \
+              "${RUNNER_TEMP}/release/SHA256SUMS" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
+              "${RUNNER_TEMP}/release/manifest.json" \
+              "${RUNNER_TEMP}/release/treedb.wasm" \
+              "${RUNNER_TEMP}/release/SHA256SUMS" \
+              --title "TreeDB Search Index (Latest)" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi
+
+      - name: Stage static site + release pack for GitHub Pages
+        run: |
+          SITE="${RUNNER_TEMP}/site"
+          rm -rf "${SITE}"
+          mkdir -p "${SITE}/release" "${SITE}/wasm"
+          cp web/index.html web/styles.css web/app.js web/worker.js web/opfs.js web/favicon.svg "${SITE}/"
+          ln "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" "${SITE}/release/formal-papers-treedb.tar.gz"
+          ln "${RUNNER_TEMP}/release/manifest.json" "${SITE}/release/manifest.json"
+          ln "${RUNNER_TEMP}/release/SHA256SUMS" "${SITE}/release/SHA256SUMS"
+          ln "${RUNNER_TEMP}/wasm/treedb.wasm" "${SITE}/wasm/treedb.wasm"
+          ln "${RUNNER_TEMP}/wasm/wasm_exec.js" "${SITE}/wasm/wasm_exec.js"
+          touch "${SITE}/.nojekyll"
+          SITE_MB=$(du -sm "${SITE}" | awk '{print $1}')
+          echo "Staged GitHub Pages artifact size: ${SITE_MB} MiB"
+          if [ "${SITE_MB}" -gt 150 ]; then
+            echo "ERROR: staged site (${SITE_MB} MiB) exceeds 150 MiB budget" >&2
+            exit 1
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: build-and-index
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
