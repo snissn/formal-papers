@@ -6,6 +6,12 @@ importScripts("./opfs.js");
 const DEFAULT_STORE = "formal-papers-v1";
 const DB_DIR = "/db";
 const MARKER_PATH = "/db/.pack-sha256";
+const META_MARKER_PATH = "/db/.meta-sha256";
+const RANGE_CACHE_DIR = "treedb-range-cache-v1";
+const DEFAULT_BLOCK_SIZE = 131072; // 128 KiB
+const RECENT_WINDOW_MS = 3000;
+const RECENT_RING_MAX = 64;
+const STATUS_PUSH_INTERVAL_MS = 120;
 const TAR_BLOCK = 512;
 const MAX_META_BYTES = 1024 * 1024; // 1 MiB cap for PAX / GNU longname headers
 
@@ -16,6 +22,20 @@ let dbOpened = false;
 let terminalError = null;
 let rejectActive = null;
 let chain = Promise.resolve();
+
+// Lazy-range OPFS block cache state
+let cacheMode = "full-pack"; // "lazy-range" | "full-pack"
+let rangeBlockSize = DEFAULT_BLOCK_SIZE;
+let rangeCacheDirHandle = null;
+let rangeSegments = []; // [{ path, url, size, blocks, sha256, slug, cacheHandle, bitsHandle, bitmap, lastAccess, recentRing, generation }]
+let rangeSegmentByPath = new Map();
+const inFlightBlocks = new Map();
+let cachedIndexBytes = 0;
+let cachedIndexDbBytes = 0;
+let rangeStats = { hits: 0, misses: 0, netBytes: 0 };
+let queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
+let statusPushTimer = null;
+let lastStatusPushAt = 0;
 
 const utf8Decoder = new TextDecoder("utf-8");
 
@@ -110,6 +130,7 @@ function ensureWasm() {
             dbOpened = false;
             rejectStartup(error);
             rejectActive?.(error);
+            closeRangeCacheHandles();
             if (mount) {
                 mount.release().catch(e => console.error("TreeDB mount release:", e));
             }
@@ -479,19 +500,543 @@ async function extractTarGzToOPFS(response, opfsMount, destRoot, onProgress) {
     }
 }
 
+// --- OPFS 128 KiB Block Cache & Lazy HTTP 206 Range Bridge ---
+
+function segmentSlug(segPath, sha256) {
+    const base = String(segPath || "seg")
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(-96) || "seg";
+    const hash = String(sha256 || "nosha")
+        .replace(/[^a-zA-Z0-9]/g, "")
+        .slice(0, 8) || "nosha";
+    return `${base}-${hash}`;
+}
+
+function isBitSet(bitmap, idx) {
+    return (bitmap[idx >> 3] & (1 << (idx & 7))) !== 0;
+}
+
+function setBit(bitmap, idx) {
+    bitmap[idx >> 3] |= (1 << (idx & 7));
+}
+
+function clearBit(bitmap, idx) {
+    bitmap[idx >> 3] &= ~(1 << (idx & 7));
+}
+
+function blockByteLength(seg, blockIdx) {
+    const start = blockIdx * rangeBlockSize;
+    if (start >= seg.size) return 0;
+    return Math.min(rangeBlockSize, seg.size - start);
+}
+
+function countCachedBlocksAndBytes(seg) {
+    let cachedBlocks = 0;
+    let cachedBytes = 0;
+    for (let b = 0; b < seg.blocks; b++) {
+        if (isBitSet(seg.bitmap, b)) {
+            cachedBlocks++;
+            cachedBytes += blockByteLength(seg, b);
+        }
+    }
+    return { cachedBlocks, cachedBytes };
+}
+
+function syncWriteFull(handle, bytes, at) {
+    let done = 0;
+    while (done < bytes.length) {
+        const n = handle.write(bytes.subarray(done), { at: at + done });
+        if (!Number.isSafeInteger(n) || n <= 0) {
+            throw makeCodedError("WORKER_ERROR", "Short OPFS block cache write");
+        }
+        done += n;
+    }
+}
+
+function syncReadFull(handle, bytes, at) {
+    let done = 0;
+    while (done < bytes.length) {
+        const n = handle.read(bytes.subarray(done), { at: at + done });
+        if (!Number.isSafeInteger(n) || n <= 0) {
+            throw makeCodedError("WORKER_ERROR", "Short OPFS block cache read");
+        }
+        done += n;
+    }
+}
+
+function recordRecentBlock(seg, blockIdx, now) {
+    seg.lastAccess[blockIdx] = now;
+    seg.recentRing.push({ block: blockIdx, ts: now });
+    if (seg.recentRing.length > RECENT_RING_MAX) {
+        seg.recentRing.splice(0, seg.recentRing.length - RECENT_RING_MAX);
+    }
+    let set = queryTelemetry.recentBySeg.get(seg.path);
+    if (!set) {
+        set = new Set();
+        queryTelemetry.recentBySeg.set(seg.path, set);
+    }
+    set.add(blockIdx);
+}
+
+function getRecentBlocks(seg, now) {
+    const out = new Set();
+    // Include blocks touched in the last RECENT_WINDOW_MS from the ring buffer
+    const cutoff = now - RECENT_WINDOW_MS;
+    let keepFrom = 0;
+    for (let i = 0; i < seg.recentRing.length; i++) {
+        const entry = seg.recentRing[i];
+        if (entry.ts < cutoff) {
+            keepFrom = i + 1;
+        } else if (isBitSet(seg.bitmap, entry.block)) {
+            out.add(entry.block);
+        }
+    }
+    if (keepFrom > 0) {
+        seg.recentRing.splice(0, keepFrom);
+    }
+    // Also include blocks touched in the latest query
+    const qSet = queryTelemetry.recentBySeg.get(seg.path);
+    if (qSet) {
+        for (const b of qSet) {
+            if (isBitSet(seg.bitmap, b)) out.add(b);
+        }
+    }
+    return Array.from(out);
+}
+
+function buildCacheStatus() {
+    const now = Date.now();
+    let totalSegmentBytes = 0;
+    let cachedSegmentBytes = 0;
+    const segments = rangeSegments.map(seg => {
+        const { cachedBlocks, cachedBytes } = countCachedBlocksAndBytes(seg);
+        totalSegmentBytes += seg.size;
+        cachedSegmentBytes += cachedBytes;
+        return {
+            path: seg.path,
+            url: seg.url,
+            size: seg.size,
+            blocks: seg.blocks,
+            cachedBlocks,
+            cachedBytes,
+            bitmap: Array.from(seg.bitmap),
+            recentBlocks: getRecentBlocks(seg, now)
+        };
+    });
+    return {
+        mode: cacheMode,
+        blockSize: rangeBlockSize,
+        indexBytes: cachedIndexBytes,
+        indexDbBytes: cachedIndexDbBytes,
+        totalSegmentBytes,
+        cachedSegmentBytes,
+        hits: rangeStats.hits,
+        misses: rangeStats.misses,
+        netBytes: rangeStats.netBytes,
+        segments
+    };
+}
+
+function pushCacheStatus(immediate = false) {
+    if (immediate) {
+        if (statusPushTimer) {
+            clearTimeout(statusPushTimer);
+            statusPushTimer = null;
+        }
+        lastStatusPushAt = performance.now();
+        postMessage({ type: "cache_status", status: buildCacheStatus() });
+        return;
+    }
+    const now = performance.now();
+    if (now - lastStatusPushAt >= STATUS_PUSH_INTERVAL_MS) {
+        lastStatusPushAt = now;
+        postMessage({ type: "cache_status", status: buildCacheStatus() });
+        return;
+    }
+    if (!statusPushTimer) {
+        const delay = Math.max(20, STATUS_PUSH_INTERVAL_MS - (now - lastStatusPushAt));
+        statusPushTimer = setTimeout(() => {
+            statusPushTimer = null;
+            lastStatusPushAt = performance.now();
+            postMessage({ type: "cache_status", status: buildCacheStatus() });
+        }, delay);
+    }
+}
+
+function closeRangeCacheHandles() {
+    for (const seg of rangeSegments) {
+        try { seg.cacheHandle?.close(); } catch (_) {}
+        try { seg.bitsHandle?.close(); } catch (_) {}
+        seg.cacheHandle = null;
+        seg.bitsHandle = null;
+    }
+    rangeSegments = [];
+    rangeSegmentByPath.clear();
+    inFlightBlocks.clear();
+}
+
+async function ensureRangeCacheDir() {
+    if (rangeCacheDirHandle) return rangeCacheDirHandle;
+    if (!navigator.storage?.getDirectory) {
+        throw makeCodedError("OPFS_UNAVAILABLE", "OPFS getDirectory is unavailable in this browser context");
+    }
+    const root = await navigator.storage.getDirectory();
+    rangeCacheDirHandle = await root.getDirectoryHandle(RANGE_CACHE_DIR, { create: true });
+    return rangeCacheDirHandle;
+}
+
+async function clearRangeCacheDirectory() {
+    closeRangeCacheHandles();
+    try {
+        const dir = await ensureRangeCacheDir();
+        const names = [];
+        for await (const [name] of dir.entries()) {
+            names.push(name);
+        }
+        for (const name of names) {
+            await dir.removeEntry(name, { recursive: true }).catch(() => {});
+        }
+    } catch (_) {
+        // Best-effort cleanup if OPFS unavailable.
+    }
+    rangeStats = { hits: 0, misses: 0, netBytes: 0 };
+    queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
+}
+
+async function initRangeCache(remoteSegments, blockSize, pruneStale) {
+    closeRangeCacheHandles();
+    rangeBlockSize = Number(blockSize) > 0 ? Number(blockSize) : DEFAULT_BLOCK_SIZE;
+    const dir = await ensureRangeCacheDir();
+
+    const validFiles = new Set();
+    const prepared = [];
+
+    for (const raw of remoteSegments) {
+        const segPath = String(raw.path || "");
+        const segUrl = String(raw.url || "");
+        const size = Number(raw.size) || 0;
+        const blocks = Number(raw.blocks) > 0 ? Number(raw.blocks) : Math.ceil(size / rangeBlockSize);
+        const sha256 = String(raw.sha256 || "");
+        const slug = segmentSlug(segPath, sha256);
+        const cacheName = `${slug}.cache`;
+        const bitsName = `${slug}.bits`;
+        validFiles.add(cacheName);
+        validFiles.add(bitsName);
+        prepared.push({ path: segPath, url: segUrl, size, blocks, sha256, slug, cacheName, bitsName });
+    }
+
+    if (pruneStale) {
+        const staleNames = [];
+        for await (const [name] of dir.entries()) {
+            if (!validFiles.has(name)) staleNames.push(name);
+        }
+        for (const name of staleNames) {
+            await dir.removeEntry(name, { recursive: true }).catch(() => {});
+        }
+    }
+
+    for (const item of prepared) {
+        const cacheFile = await dir.getFileHandle(item.cacheName, { create: true });
+        const bitsFile = await dir.getFileHandle(item.bitsName, { create: true });
+        if (typeof cacheFile.createSyncAccessHandle !== "function") {
+            throw makeCodedError("OPFS_UNAVAILABLE", "OPFS createSyncAccessHandle is unavailable");
+        }
+        const cacheHandle = await cacheFile.createSyncAccessHandle();
+        let bitsHandle;
+        try {
+            bitsHandle = await bitsFile.createSyncAccessHandle();
+        } catch (err) {
+            try { cacheHandle.close(); } catch (_) {}
+            throw err;
+        }
+
+        const bitmapBytes = Math.ceil(item.blocks / 8);
+        const bitmap = new Uint8Array(bitmapBytes);
+        const existingBitsSize = bitsHandle.getSize();
+        const existingCacheSize = cacheHandle.getSize();
+
+        if (existingBitsSize === bitmapBytes && bitmapBytes > 0 && existingCacheSize > 0) {
+            syncReadFull(bitsHandle, bitmap, 0);
+        } else {
+            bitmap.fill(0);
+            bitsHandle.truncate(bitmapBytes);
+            if (bitmapBytes > 0) {
+                syncWriteFull(bitsHandle, bitmap, 0);
+            }
+            bitsHandle.flush();
+            if (existingCacheSize > 0) {
+                cacheHandle.truncate(0);
+                cacheHandle.flush();
+            }
+        }
+
+        const seg = {
+            path: item.path,
+            url: item.url,
+            size: item.size,
+            blocks: item.blocks,
+            sha256: item.sha256,
+            slug: item.slug,
+            cacheHandle,
+            bitsHandle,
+            bitmap,
+            lastAccess: new Float64Array(item.blocks),
+            recentRing: [],
+            generation: 1
+        };
+        rangeSegments.push(seg);
+        rangeSegmentByPath.set(seg.path, seg);
+    }
+}
+
+function findRemoteSegment(segPath) {
+    if (!segPath) return null;
+    const direct = rangeSegmentByPath.get(segPath);
+    if (direct) return direct;
+    const normalized = String(segPath).replace(/^\/db\//, "").replace(/^\.\//, "").replace(/^\/+/, "");
+    const byNorm = rangeSegmentByPath.get(normalized);
+    if (byNorm) return byNorm;
+    for (const seg of rangeSegments) {
+        if (seg.path.endsWith("/" + normalized) || normalized.endsWith("/" + seg.path)) {
+            return seg;
+        }
+    }
+    return null;
+}
+
+async function readOrFetchBlock(seg, blockIdx) {
+    const blockOffset = blockIdx * rangeBlockSize;
+    const expectedLen = blockByteLength(seg, blockIdx);
+    if (expectedLen <= 0) return new Uint8Array(0);
+
+    if (isBitSet(seg.bitmap, blockIdx)) {
+        const t0 = performance.now();
+        const buf = new Uint8Array(expectedLen);
+        syncReadFull(seg.cacheHandle, buf, blockOffset);
+        const ms = performance.now() - t0;
+        const now = Date.now();
+        rangeStats.hits++;
+        queryTelemetry.hits++;
+        recordRecentBlock(seg, blockIdx, now);
+        postMessage({
+            type: "range_event",
+            ts: now,
+            seg: seg.path,
+            block: blockIdx,
+            offset: blockOffset,
+            bytes: expectedLen,
+            hit: true,
+            ms
+        });
+        pushCacheStatus(false);
+        return buf;
+    }
+
+    const inflightKey = `${seg.slug}:${blockIdx}`;
+    const existing = inFlightBlocks.get(inflightKey);
+    if (existing) {
+        return existing;
+    }
+
+    const genAtStart = seg.generation;
+    const promise = (async () => {
+        const t0 = performance.now();
+        const start = blockOffset;
+        const end = blockOffset + expectedLen - 1;
+        const resp = await fetch(seg.url, {
+            headers: { Range: `bytes=${start}-${end}` }
+        });
+        let blockData;
+        if (resp.status === 206) {
+            const arr = new Uint8Array(await resp.arrayBuffer());
+            if (arr.byteLength < expectedLen) {
+                throw makeCodedError("NETWORK_ERROR", `Short HTTP 206 read for ${seg.path} block #${blockIdx} (${arr.byteLength}/${expectedLen} B)`);
+            }
+            blockData = arr.byteLength === expectedLen ? arr : arr.subarray(0, expectedLen);
+        } else if (resp.status === 200) {
+            const full = new Uint8Array(await resp.arrayBuffer());
+            if (full.byteLength < start + expectedLen) {
+                throw makeCodedError("NETWORK_ERROR", `Short HTTP 200 read for ${seg.path} block #${blockIdx}`);
+            }
+            blockData = full.subarray(start, start + expectedLen);
+        } else {
+            throw makeCodedError("NETWORK_ERROR", `HTTP ${resp.status} fetching range bytes=${start}-${end} of ${seg.path}`);
+        }
+
+        const now = Date.now();
+        if (seg.generation === genAtStart && seg.cacheHandle && seg.bitsHandle) {
+            syncWriteFull(seg.cacheHandle, blockData, blockOffset);
+            seg.cacheHandle.flush();
+            setBit(seg.bitmap, blockIdx);
+            const byteIdx = blockIdx >> 3;
+            syncWriteFull(seg.bitsHandle, seg.bitmap.subarray(byteIdx, byteIdx + 1), byteIdx);
+            seg.bitsHandle.flush();
+            recordRecentBlock(seg, blockIdx, now);
+        }
+
+        const ms = performance.now() - t0;
+        rangeStats.misses++;
+        rangeStats.netBytes += expectedLen;
+        queryTelemetry.misses++;
+        queryTelemetry.netBytes += expectedLen;
+        postMessage({
+            type: "range_event",
+            ts: now,
+            seg: seg.path,
+            block: blockIdx,
+            offset: blockOffset,
+            bytes: expectedLen,
+            hit: false,
+            ms
+        });
+        pushCacheStatus(false);
+        return blockData;
+    })().finally(() => {
+        inFlightBlocks.delete(inflightKey);
+    });
+
+    inFlightBlocks.set(inflightKey, promise);
+    return promise;
+}
+
+function readRemoteRange(segPath, offset, length, callback) {
+    (async () => {
+        const seg = findRemoteSegment(segPath);
+        if (!seg) {
+            throw makeCodedError("WORKER_ERROR", `Unknown remote segment: ${segPath}`);
+        }
+        const off = Number(offset);
+        const len = Number(length);
+        if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len < 0) {
+            throw makeCodedError("WORKER_ERROR", `Invalid remote range (${offset}, ${length}) for ${segPath}`);
+        }
+        if (len === 0) {
+            return new Uint8Array(0);
+        }
+        if (off >= seg.size) {
+            return new Uint8Array(0);
+        }
+        const effectiveLen = Math.min(len, seg.size - off);
+        const firstBlock = Math.floor(off / rangeBlockSize);
+        const lastBlock = Math.floor((off + effectiveLen - 1) / rangeBlockSize);
+
+        const tasks = [];
+        for (let b = firstBlock; b <= lastBlock; b++) {
+            tasks.push(readOrFetchBlock(seg, b));
+        }
+        const blocks = await Promise.all(tasks);
+
+        const out = new Uint8Array(effectiveLen);
+        for (let i = 0; i < blocks.length; i++) {
+            const b = firstBlock + i;
+            const blockBuf = blocks[i];
+            const bStart = b * rangeBlockSize;
+            const sliceStart = Math.max(0, off - bStart);
+            const sliceEnd = Math.min(blockBuf.byteLength, off + effectiveLen - bStart);
+            if (sliceEnd <= sliceStart) continue;
+            const dstOffset = Math.max(0, bStart - off);
+            out.set(blockBuf.subarray(sliceStart, sliceEnd), dstOffset);
+        }
+        return out;
+    })().then(
+        bytes => callback(null, bytes),
+        err => callback(err?.message || String(err), null)
+    );
+}
+
 // --- RPC Handlers ---
+
+async function refreshIndexStats(opfsMount) {
+    try {
+        const st = await opfsMount.dirStats(DB_DIR);
+        cachedIndexBytes = st.totalBytes || 0;
+        cachedIndexDbBytes = st.indexDbBytes || st.totalBytes || 0;
+    } catch (_) {
+        cachedIndexBytes = 0;
+        cachedIndexDbBytes = 0;
+    }
+}
 
 async function handleHydrate(req) {
     const store = req.store || DEFAULT_STORE;
-    const packUrl = req.packUrl;
-    const sha256 = typeof req.sha256 === "string" ? req.sha256.trim() : "";
     const force = !!req.force;
+    const forceFullPack = !!req.forceFullPack;
+    const remoteSegments = Array.isArray(req.remoteSegments) ? req.remoteSegments : [];
+    const metaUrl = typeof req.metaUrl === "string" ? req.metaUrl.trim() : "";
+    const metaSha256 = typeof req.metaSha256 === "string" ? req.metaSha256.trim() : "";
+    const blockSize = Number(req.blockSize) > 0 ? Number(req.blockSize) : DEFAULT_BLOCK_SIZE;
 
     const opfsMount = await ensureMount(store);
+
+    // Preferred path: Index-Local, Log-Remote lazy HTTP Range hydration
+    if (!forceFullPack && metaUrl && remoteSegments.length > 0) {
+        cacheMode = "lazy-range";
+        const existingMetaSha = await opfsMount.readMarker(META_MARKER_PATH);
+        const metaHit = !force && metaSha256 && existingMetaSha && existingMetaSha.trim() === metaSha256;
+
+        if (!metaHit) {
+            if (dbOpened) {
+                await callWasm({ op: "close" }).catch(() => {});
+                dbOpened = false;
+            }
+            await opfsMount.removePath(META_MARKER_PATH);
+            await opfsMount.removePath(MARKER_PATH);
+            await opfsMount.resetDir(DB_DIR);
+
+            postMessage({ type: "progress", phase: "downloading", mode: "lazy-range", cached: false, loaded: 0, total: Number(req.metaBytes) || 0, files: 0 });
+            const response = await fetch(metaUrl);
+            if (!response.ok) {
+                throw makeCodedError("NETWORK_ERROR", `Failed to download index metadata pack (HTTP ${response.status})`);
+            }
+            await extractTarGzToOPFS(response, opfsMount, DB_DIR, progress => {
+                postMessage({ type: "progress", mode: "lazy-range", ...progress });
+            });
+            if (metaSha256) {
+                await opfsMount.writeMarker(META_MARKER_PATH, metaSha256);
+            }
+        }
+
+        // Open sync access handles for all remote segments, preserving cached blocks on reload
+        // and pruning any stale segment cache files whose sha256 no longer matches.
+        await initRangeCache(remoteSegments, blockSize, true);
+        globalThis.treedbReadRemoteRange = readRemoteRange;
+        await refreshIndexStats(opfsMount);
+
+        postMessage({ type: "progress", phase: "opening", mode: "lazy-range", cached: metaHit, loaded: 0, total: 0, files: 0 });
+        await ensureWasm();
+        if (dbOpened) {
+            await callWasm({ op: "close" }).catch(() => {});
+            dbOpened = false;
+        }
+        const openRes = await callWasm({
+            op: "open",
+            dir: DB_DIR,
+            remoteSegments: remoteSegments.map(s => ({ path: s.path, size: Number(s.size) || 0 }))
+        });
+        dbOpened = true;
+        const cacheStatus = buildCacheStatus();
+        postMessage({ type: "cache_status", status: cacheStatus });
+        return {
+            cached: metaHit,
+            mode: "lazy-range",
+            manifest: openRes?.manifest || openRes,
+            cacheStatus
+        };
+    }
+
+    // Legacy / full-pack fallback hydration
+    cacheMode = "full-pack";
+    closeRangeCacheHandles();
+    delete globalThis.treedbReadRemoteRange;
+
+    const packUrl = req.packUrl;
+    const sha256 = typeof req.sha256 === "string" ? req.sha256.trim() : "";
     const existingSha = await opfsMount.readMarker(MARKER_PATH);
 
     if (!force && sha256 && existingSha && existingSha.trim() === sha256) {
-        postMessage({ type: "progress", phase: "opening", cached: true, loaded: 0, total: 0, files: 0 });
+        await refreshIndexStats(opfsMount);
+        postMessage({ type: "progress", phase: "opening", mode: "full-pack", cached: true, loaded: 0, total: 0, files: 0 });
         await ensureWasm();
         if (dbOpened) {
             await callWasm({ op: "close" }).catch(() => {});
@@ -499,7 +1044,9 @@ async function handleHydrate(req) {
         }
         const openRes = await callWasm({ op: "open", dir: DB_DIR });
         dbOpened = true;
-        return { cached: true, manifest: openRes?.manifest || openRes };
+        const cacheStatus = buildCacheStatus();
+        postMessage({ type: "cache_status", status: cacheStatus });
+        return { cached: true, mode: "full-pack", manifest: openRes?.manifest || openRes, cacheStatus };
     }
 
     if (!packUrl) {
@@ -511,27 +1058,31 @@ async function handleHydrate(req) {
         dbOpened = false;
     }
 
-    // Remove marker first so an interrupted extraction never looks valid on reload.
+    // Remove markers first so an interrupted extraction never looks valid on reload.
     await opfsMount.removePath(MARKER_PATH);
+    await opfsMount.removePath(META_MARKER_PATH);
     await opfsMount.resetDir(DB_DIR);
 
-    postMessage({ type: "progress", phase: "downloading", cached: false, loaded: 0, total: 0, files: 0 });
+    postMessage({ type: "progress", phase: "downloading", mode: "full-pack", cached: false, loaded: 0, total: 0, files: 0 });
     const response = await fetch(packUrl);
     if (!response.ok) {
         throw makeCodedError("NETWORK_ERROR", `Failed to download index pack (HTTP ${response.status})`);
     }
 
     const extractStats = await extractTarGzToOPFS(response, opfsMount, DB_DIR, progress => {
-        postMessage({ type: "progress", ...progress });
+        postMessage({ type: "progress", mode: "full-pack", ...progress });
     });
 
     if (sha256) {
         await opfsMount.writeMarker(MARKER_PATH, sha256);
     }
 
+    await refreshIndexStats(opfsMount);
+
     postMessage({
         type: "progress",
         phase: "opening",
+        mode: "full-pack",
         cached: false,
         loaded: extractStats.loadedBytes,
         total: extractStats.totalBytes,
@@ -541,11 +1092,100 @@ async function handleHydrate(req) {
     await ensureWasm();
     const openRes = await callWasm({ op: "open", dir: DB_DIR });
     dbOpened = true;
+    const cacheStatus = buildCacheStatus();
+    postMessage({ type: "cache_status", status: cacheStatus });
     return {
         cached: false,
+        mode: "full-pack",
         manifest: openRes?.manifest || openRes,
-        filesExtracted: extractStats.filesExtracted
+        filesExtracted: extractStats.filesExtracted,
+        cacheStatus
     };
+}
+
+function evictSingleSegment(seg) {
+    seg.generation++;
+    seg.bitmap.fill(0);
+    if (seg.bitsHandle) {
+        if (seg.bitmap.length > 0) {
+            syncWriteFull(seg.bitsHandle, seg.bitmap, 0);
+        }
+        seg.bitsHandle.flush();
+    }
+    if (seg.cacheHandle) {
+        seg.cacheHandle.truncate(0);
+        seg.cacheHandle.flush();
+    }
+    seg.lastAccess.fill(0);
+    seg.recentRing.length = 0;
+    queryTelemetry.recentBySeg.delete(seg.path);
+}
+
+async function handleEvictSegment(req) {
+    const seg = findRemoteSegment(req.path);
+    if (!seg) {
+        throw makeCodedError("WORKER_ERROR", `Segment not found: ${req.path}`);
+    }
+    evictSingleSegment(seg);
+    const status = buildCacheStatus();
+    postMessage({ type: "cache_status", status });
+    return status;
+}
+
+async function handleEvictColdest(req) {
+    const rawFrac = typeof req.fraction === "number" ? req.fraction : 0.5;
+    const fraction = Math.max(0.01, Math.min(1, rawFrac));
+
+    const cachedEntries = [];
+    for (let sIdx = 0; sIdx < rangeSegments.length; sIdx++) {
+        const seg = rangeSegments[sIdx];
+        for (let b = 0; b < seg.blocks; b++) {
+            if (isBitSet(seg.bitmap, b)) {
+                cachedEntries.push({ seg, sIdx, block: b, ts: seg.lastAccess[b] || 0 });
+            }
+        }
+    }
+
+    if (cachedEntries.length > 0) {
+        cachedEntries.sort((a, b) => (a.ts - b.ts) || (a.sIdx - b.sIdx) || (a.block - b.block));
+        const evictCount = Math.max(1, Math.ceil(cachedEntries.length * fraction));
+        const dirtySegs = new Set();
+
+        for (let i = 0; i < evictCount && i < cachedEntries.length; i++) {
+            const { seg, block } = cachedEntries[i];
+            clearBit(seg.bitmap, block);
+            seg.lastAccess[block] = 0;
+            const qSet = queryTelemetry.recentBySeg.get(seg.path);
+            if (qSet) qSet.delete(block);
+            dirtySegs.add(seg);
+        }
+
+        for (const seg of dirtySegs) {
+            seg.generation++;
+            if (seg.bitsHandle && seg.bitmap.length > 0) {
+                syncWriteFull(seg.bitsHandle, seg.bitmap, 0);
+                seg.bitsHandle.flush();
+            }
+            const { cachedBlocks } = countCachedBlocksAndBytes(seg);
+            if (cachedBlocks === 0 && seg.cacheHandle) {
+                seg.cacheHandle.truncate(0);
+                seg.cacheHandle.flush();
+            }
+        }
+    }
+
+    const status = buildCacheStatus();
+    postMessage({ type: "cache_status", status });
+    return status;
+}
+
+async function handleClearValueLogCache() {
+    for (const seg of rangeSegments) {
+        evictSingleSegment(seg);
+    }
+    const status = buildCacheStatus();
+    postMessage({ type: "cache_status", status });
+    return status;
 }
 
 async function handleClearCache(req) {
@@ -555,7 +1195,11 @@ async function handleClearCache(req) {
     }
     const opfsMount = await ensureMount(req.store || DEFAULT_STORE);
     await opfsMount.removePath(MARKER_PATH);
+    await opfsMount.removePath(META_MARKER_PATH);
     await opfsMount.resetDir(DB_DIR);
+    await clearRangeCacheDirectory();
+    cachedIndexBytes = 0;
+    cachedIndexDbBytes = 0;
     return { ok: true };
 }
 
@@ -569,17 +1213,51 @@ self.onmessage = e => {
                 case "hydrate":
                     value = await handleHydrate(req);
                     break;
+                case "cacheStatus":
+                    value = buildCacheStatus();
+                    break;
+                case "evictSegment":
+                    value = await handleEvictSegment(req);
+                    break;
+                case "evictColdest":
+                    value = await handleEvictColdest(req);
+                    break;
+                case "clearValueLogCache":
+                    value = await handleClearValueLogCache();
+                    break;
                 case "clearCache":
                     value = await handleClearCache(req);
                     break;
                 case "stats":
-                case "search":
-                case "module":
                     if (!dbOpened) {
                         throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");
                     }
                     value = await callWasm(req);
                     break;
+                case "search":
+                case "module": {
+                    if (!dbOpened) {
+                        throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");
+                    }
+                    queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
+                    const res = await callWasm(req);
+                    if (cacheMode === "lazy-range") {
+                        const tele = {
+                            hits: queryTelemetry.hits,
+                            misses: queryTelemetry.misses,
+                            netBytes: queryTelemetry.netBytes
+                        };
+                        value = (res && typeof res === "object" && !Array.isArray(res))
+                            ? Object.assign({}, res, { rangeTelemetry: tele })
+                            : res;
+                        if (tele.hits > 0 || tele.misses > 0) {
+                            pushCacheStatus(true);
+                        }
+                    } else {
+                        value = res;
+                    }
+                    break;
+                }
                 case "close":
                     if (dbOpened) {
                         value = await callWasm({ op: "close" });

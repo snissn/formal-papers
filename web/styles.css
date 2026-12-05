@@ -235,6 +235,42 @@ a {
   box-shadow: 2px 2px 0 var(--text);
 }
 
+.tactile-btn--xs {
+  font-size: 0.74rem;
+  padding: 0.18rem 0.5rem;
+  border-width: 1.5px;
+  box-shadow: 2px 2px 0 var(--text);
+}
+
+.tactile-btn--danger-outline {
+  background: var(--surface);
+  color: var(--danger);
+  border-color: var(--danger);
+  box-shadow: 2px 2px 0 var(--danger);
+}
+
+.tactile-btn--danger-outline:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
+.opfs-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.opfs-trigger-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border: 1.5px solid var(--text);
+  flex-shrink: 0;
+}
+
+.opfs-trigger-btn.is-active-fetch .opfs-trigger-dot {
+  background: var(--accent-secondary);
+}
+
 .link-action {
   color: var(--accent-secondary);
   font-weight: 700;
@@ -1227,10 +1263,396 @@ a {
   display: none;
 }
 
+/* OPFS Storage & Live Piece-Map Inspector Modal */
+.opfs-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 11, 11, 0.44);
+  z-index: 110;
+}
+
+.opfs-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(920px, calc(100vw - 2rem));
+  max-height: min(88vh, 840px);
+  background: var(--bg);
+  border: 2px solid var(--text);
+  box-shadow: 6px 6px 0 var(--text);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.opfs-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 1.2rem;
+  background: var(--bg-secondary);
+  border-bottom: 2px solid var(--text);
+  flex-shrink: 0;
+}
+
+.opfs-modal-header-meta {
+  min-width: 0;
+}
+
+.opfs-eyebrow {
+  margin-bottom: 0.18rem;
+}
+
+.opfs-modal-title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+.opfs-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 1.1rem 1.2rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+/* 4-Cell KPI Strip */
+.opfs-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border: 2px solid var(--text);
+  box-shadow: 4px 4px 0 var(--text);
+}
+
+.opfs-kpi-cell {
+  padding: 0.65rem 0.85rem;
+  border-right: 1.5px solid var(--rule-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.opfs-kpi-cell:last-child {
+  border-right: 0;
+}
+
+.opfs-kpi-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.opfs-kpi-val {
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.22;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.opfs-kpi-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Piece Map Section */
+.opfs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.opfs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.opfs-section-head .drawer-section-title {
+  margin-bottom: 0;
+}
+
+.piece-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-body);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.legend-swatch {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--text);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.legend-swatch--cached {
+  background: var(--accent);
+}
+
+.legend-swatch--recent {
+  background: var(--accent-secondary);
+}
+
+.legend-swatch--remote {
+  background: var(--bg-secondary);
+}
+
+.legend-meta {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.opfs-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.segment-row {
+  background: var(--surface);
+  border: 2px solid var(--text);
+  padding: 0.6rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.segment-row--index {
+  background: #fcfcf6;
+}
+
+.segment-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.segment-path {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.segment-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.segment-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.42rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border: 1.5px solid var(--text);
+  background: #e5f5e5;
+  color: #165e16;
+}
+
+.piece-bar-static {
+  width: 100%;
+  height: 22px;
+  border: 1.5px solid var(--text);
+  background: var(--accent);
+}
+
+.piece-bar {
+  display: block;
+  width: 100%;
+  height: 22px;
+  border: 1.5px solid var(--text);
+  background: var(--bg-secondary);
+  cursor: crosshair;
+}
+
+.segment-note {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+/* Piece Hover Tooltip */
+.piece-tooltip {
+  position: fixed;
+  z-index: 140;
+  pointer-events: none;
+  background: var(--text);
+  color: var(--bg);
+  border: 1.5px solid var(--text);
+  padding: 0.25rem 0.52rem;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 rgba(11, 11, 11, 0.25);
+}
+
+/* Selective Cleanup Toolbar */
+.opfs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.8rem;
+  background: var(--bg-secondary);
+  border: 2px solid var(--text);
+}
+
+.opfs-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+/* Live Range I/O Feed */
+.opfs-io-wrap {
+  background: var(--surface);
+  border: 2px solid var(--text);
+  max-height: 220px;
+  overflow: auto;
+}
+
+.opfs-io-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.opfs-io-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  text-align: left;
+  padding: 0.42rem 0.6rem;
+  border-bottom: 1.5px solid var(--text);
+  white-space: nowrap;
+}
+
+.opfs-io-table td {
+  padding: 0.36rem 0.6rem;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.opfs-io-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.opfs-io-table .col-num {
+  text-align: right;
+}
+
+.opfs-io-table .col-mono {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.opfs-io-empty td {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 1rem 0.75rem;
+  white-space: normal;
+}
+
+.io-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.38rem;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  border: 1.5px solid var(--text);
+  text-transform: uppercase;
+}
+
+.io-pill--hit {
+  background: #e5f5e5;
+  color: #165e16;
+  border-color: var(--accent);
+}
+
+.io-pill--miss {
+  background: var(--accent-secondary);
+  color: #ffffff;
+  border-color: var(--text);
+}
+
 /* Responsive (<= 860px) */
 @media (max-width: 860px) {
   .header-nav {
     display: none;
+  }
+
+  .header-status {
+    flex-wrap: wrap;
+  }
+
+  .opfs-modal {
+    width: calc(100vw - 1rem);
+    max-height: 92vh;
+  }
+
+  .opfs-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .opfs-kpi-cell {
+    border-bottom: 1.5px solid var(--rule-strong);
+  }
+
+  .opfs-kpi-cell:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .opfs-kpi-cell:nth-last-child(-n+2) {
+    border-bottom: 0;
   }
 
   .stat-tray {

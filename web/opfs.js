@@ -721,6 +721,34 @@ globalThis.installOPFS = async function installOPFS(storeName) {
                     await this.closeWrite(fd);
                 }
             },
+            dirStats(dirPath) {
+                return runSerialized(async () => {
+                    let rootNode;
+                    try { rootNode = lookup(dirPath); }
+                    catch (err) {
+                        if (err?.code === "ENOENT") return { totalBytes: 0, fileCount: 0, indexDbBytes: 0 };
+                        throw err;
+                    }
+                    let totalBytes = 0;
+                    let fileCount = 0;
+                    let indexDbBytes = 0;
+                    async function walkNode(node, name) {
+                        if (node.children) {
+                            for (const [childName, childNode] of node.children.entries()) {
+                                await walkNode(childNode, childName);
+                            }
+                            return;
+                        }
+                        const info = await stat(node);
+                        const sz = Number(info.size) || 0;
+                        totalBytes += sz;
+                        fileCount++;
+                        if (name === "index.db") indexDbBytes += sz;
+                    }
+                    await walkNode(rootNode, rootNode.name);
+                    return { totalBytes, fileCount, indexDbBytes };
+                });
+            },
             async release() {
                 if (sealed) return;
                 sealed = true;

@@ -16,6 +16,7 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
   ".gz": "application/gzip",
+  ".log": "application/octet-stream",
   ".txt": "text/plain; charset=utf-8",
   ".png": "image/png"
 };
@@ -63,9 +64,31 @@ function startStaticServer(rootDir, port) {
           return;
         }
         const ext = path.extname(filePath).toLowerCase();
+        const contentType = MIME[ext] || "application/octet-stream";
+        const rangeHeader = req.headers.range;
+        if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+          const [, startStr, endStr] = rangeHeader.match(/^bytes=(\d*)-(\d*)$/) || [];
+          const start = startStr ? Number(startStr) : 0;
+          const end = endStr ? Math.min(stat.size - 1, Number(endStr)) : stat.size - 1;
+          if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= stat.size) {
+            res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            "Content-Type": contentType,
+            "Content-Length": end - start + 1,
+            "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store"
+          });
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
         res.writeHead(200, {
-          "Content-Type": MIME[ext] || "application/octet-stream",
+          "Content-Type": contentType,
           "Content-Length": stat.size,
+          "Accept-Ranges": "bytes",
           "Cache-Control": "no-store"
         });
         fs.createReadStream(filePath).pipe(res);
@@ -186,6 +209,15 @@ async function main() {
     // Capture desktop screenshot with drawer open (or close first for clean workspace + drawer)
     await page.keyboard.press("Escape");
     await page.waitForSelector("#inspector-drawer[hidden]", { timeout: 5000 });
+
+    // 4b. Open OPFS Storage & Live Piece-Map Inspector modal
+    console.log("[e2e] 4b. Testing OPFS Storage & Piece-Map Inspector modal...");
+    assert(await page.locator("#opfs-modal[hidden]").count() === 1, "OPFS modal should be hidden by default");
+    await page.locator("#opfs-inspector-btn").click();
+    await page.waitForSelector("#opfs-modal:not([hidden])", { timeout: 5000 });
+    assert((await page.locator("#opfs-segments .segment-row").count()) >= 1, "expected at least one segment row in OPFS modal");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#opfs-modal[hidden]", { timeout: 5000 });
 
     const desktopPng = path.join(opts.out, "desktop-1440.png");
     await page.screenshot({ path: desktopPng, fullPage: false });

@@ -42,6 +42,10 @@
 
       <div class="header-status">
         <span id="status-pill" class="status-pill status-pill--syncing tabular" role="status" aria-live="polite">Initializing&hellip;</span>
+        <button id="opfs-inspector-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm opfs-trigger-btn" type="button" aria-haspopup="dialog" aria-controls="opfs-modal" title="Inspect browser OPFS block cache and live HTTP Range piece map">
+          <span class="opfs-trigger-dot" aria-hidden="true"></span>
+          <span id="opfs-btn-label" class="tabular">OPFS Inspector</span>
+        </button>
         <button id="resync-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Clear browser OPFS cache and re-download the latest TreeDB index pack">Re-sync</button>
       </div>
     </div>
@@ -274,6 +278,91 @@
       </section>
     </div>
   </aside>
+
+  <!-- OPFS Storage & Live Piece-Map Inspector Modal -->
+  <div id="opfs-backdrop" class="opfs-backdrop" hidden></div>
+  <section id="opfs-modal" class="opfs-modal tactile-card" role="dialog" aria-modal="true" aria-labelledby="opfs-modal-title" hidden>
+    <div class="opfs-modal-header">
+      <div class="opfs-modal-header-meta">
+        <p id="opfs-mode-eyebrow" class="eyebrow opfs-eyebrow">OPFS STORAGE &middot; INDEX-LOCAL, LOG-REMOTE</p>
+        <h2 id="opfs-modal-title" class="opfs-modal-title">OPFS Storage &amp; Live Piece Map</h2>
+      </div>
+      <button id="opfs-close" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" aria-label="Close OPFS Inspector">Esc &times;</button>
+    </div>
+
+    <div class="opfs-modal-body">
+      <div class="opfs-kpi-grid" aria-label="OPFS cache metrics">
+        <div class="opfs-kpi-cell">
+          <span class="opfs-kpi-label">OPFS Cached</span>
+          <strong id="opfs-kpi-cached" class="opfs-kpi-val tabular">&mdash;</strong>
+          <span id="opfs-kpi-cached-sub" class="opfs-kpi-sub tabular">Waiting for index&hellip;</span>
+        </div>
+        <div class="opfs-kpi-cell">
+          <span class="opfs-kpi-label">Block Hit Rate</span>
+          <strong id="opfs-kpi-hitrate" class="opfs-kpi-val tabular">&mdash;</strong>
+          <span id="opfs-kpi-hitrate-sub" class="opfs-kpi-sub tabular">0 hits / 0 fetches</span>
+        </div>
+        <div class="opfs-kpi-cell">
+          <span class="opfs-kpi-label">Network Downloaded</span>
+          <strong id="opfs-kpi-net" class="opfs-kpi-val tabular">0 B</strong>
+          <span id="opfs-kpi-net-sub" class="opfs-kpi-sub tabular">0 HTTP 206</span>
+        </div>
+        <div class="opfs-kpi-cell">
+          <span class="opfs-kpi-label">Origin Quota</span>
+          <strong id="opfs-kpi-quota" class="opfs-kpi-val tabular">&mdash;</strong>
+          <span id="opfs-kpi-quota-sub" class="opfs-kpi-sub tabular">Estimating&hellip;</span>
+        </div>
+      </div>
+
+      <section class="opfs-section" aria-label="BitTorrent-style segment piece map">
+        <div class="opfs-section-head">
+          <h3 class="drawer-section-title">Segment Piece Map</h3>
+          <div class="piece-legend" aria-label="Piece map legend">
+            <span class="legend-item"><span class="legend-swatch legend-swatch--cached" aria-hidden="true"></span>Cached in OPFS</span>
+            <span class="legend-item"><span class="legend-swatch legend-swatch--recent" aria-hidden="true"></span>Active / Recent</span>
+            <span class="legend-item"><span class="legend-swatch legend-swatch--remote" aria-hidden="true"></span>Remote (Unfetched)</span>
+            <span id="opfs-block-size-label" class="legend-meta tabular">&middot; 128 KiB blocks</span>
+          </div>
+        </div>
+        <div id="opfs-segments" class="opfs-segments"></div>
+      </section>
+
+      <div class="opfs-toolbar" role="group" aria-label="Selective OPFS cache cleanup">
+        <div class="opfs-toolbar-group">
+          <button id="opfs-evict-coldest-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Evict the least-recently-accessed 50% of cached value-log blocks">Evict Coldest 50%</button>
+          <button id="opfs-clear-vlog-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Clear all cached value-log blocks while keeping index.db local in OPFS">Clear Value-Log Cache</button>
+        </div>
+        <button id="opfs-wipe-all-btn" class="tactile-btn tactile-btn--danger-outline tactile-btn--sm" type="button" title="Wipe all OPFS data (index.db + block cache) and re-sync from scratch">Wipe All OPFS &amp; Re-sync</button>
+      </div>
+
+      <section class="opfs-section" aria-label="Live HTTP Range I/O feed">
+        <div class="opfs-section-head">
+          <h3 class="drawer-section-title">Live Range I/O Feed</h3>
+          <span id="opfs-io-count" class="facet-count tabular">0 events</span>
+        </div>
+        <div class="opfs-io-wrap">
+          <table class="opfs-io-table" id="opfs-io-table">
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Segment</th>
+                <th scope="col">Block</th>
+                <th scope="col">Byte Range</th>
+                <th scope="col">Source</th>
+                <th scope="col" class="col-num">Latency</th>
+              </tr>
+            </thead>
+            <tbody id="opfs-io-tbody">
+              <tr class="opfs-io-empty">
+                <td colspan="6">No range reads yet &mdash; run a search to watch live 128 KiB block I/O.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </section>
+  <div id="opfs-piece-tooltip" class="piece-tooltip tabular" role="tooltip" hidden></div>
 
   <script src="./app.js" defer></script>
 </body>
