@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	SchemaVersion      = 1
-	DeclBlockSize      = 64
-	MaxTokensPerDecl   = 24
-	DefaultSearchLimit = 25
-	MaxSearchLimit     = 100
+	SchemaVersion         = 1
+	DeclBlockSize         = 64
+	MaxTokensPerDecl      = 24
+	DefaultSearchLimit    = 25
+	MaxSearchLimit        = 100
+	DefaultRangeBlockSize = 128 * 1024
+	DefaultMetaFileName   = "formal-papers-meta.tar.gz"
 )
 
 var (
@@ -31,21 +33,36 @@ type FacetCount struct {
 	Count int    `json:"count"`
 }
 
+// RemoteSegmentMeta describes an immutable remote value-log or leaf-log segment
+// served via HTTP Range requests in lazy browser mode.
+type RemoteSegmentMeta struct {
+	Path   string `json:"path"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size"`
+	Blocks int    `json:"blocks"`
+	SHA256 string `json:"sha256"`
+}
+
 // Manifest describes a built TreeDB pack and its indexed corpus statistics.
 type Manifest struct {
-	SchemaVersion    int          `json:"schema_version"`
-	CommitSHA        string       `json:"commit_sha,omitempty"`
-	BuiltAt          string       `json:"built_at"`
-	PackFile         string       `json:"pack_file,omitempty"`
-	PackBytes        int64        `json:"pack_bytes,omitempty"`
-	PackSHA256       string       `json:"pack_sha256,omitempty"`
-	IndexDBBytes     int64        `json:"index_db_bytes,omitempty"`
-	TotalFiles       int          `json:"total_files"`
-	TotalDecls       int          `json:"total_decls"`
-	MegatheoremCount int          `json:"megatheorem_count"`
-	AnnotatedCount   int          `json:"annotated_count"`
-	Areas            []FacetCount `json:"areas"`
-	Kinds            []FacetCount `json:"kinds"`
+	SchemaVersion    int                 `json:"schema_version"`
+	CommitSHA        string              `json:"commit_sha,omitempty"`
+	BuiltAt          string              `json:"built_at"`
+	PackFile         string              `json:"pack_file,omitempty"`
+	PackBytes        int64               `json:"pack_bytes,omitempty"`
+	PackSHA256       string              `json:"pack_sha256,omitempty"`
+	MetaFile         string              `json:"meta_file,omitempty"`
+	MetaBytes        int64               `json:"meta_bytes,omitempty"`
+	MetaSHA256       string              `json:"meta_sha256,omitempty"`
+	BlockSize        int                 `json:"block_size,omitempty"`
+	RemoteSegments   []RemoteSegmentMeta `json:"remote_segments,omitempty"`
+	IndexDBBytes     int64               `json:"index_db_bytes,omitempty"`
+	TotalFiles       int                 `json:"total_files"`
+	TotalDecls       int                 `json:"total_decls"`
+	MegatheoremCount int                 `json:"megatheorem_count"`
+	AnnotatedCount   int                 `json:"annotated_count"`
+	Areas            []FacetCount        `json:"areas"`
+	Kinds            []FacetCount        `json:"kinds"`
 }
 
 // DeclRecord is the compact JSON record stored under `decl:<uint32be>`.
