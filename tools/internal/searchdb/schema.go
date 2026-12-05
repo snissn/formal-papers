@@ -13,6 +13,7 @@ import (
 
 const (
 	SchemaVersion      = 1
+	DeclBlockSize      = 64
 	MaxTokensPerDecl   = 48
 	DefaultSearchLimit = 25
 	MaxSearchLimit     = 100
@@ -106,11 +107,15 @@ type ModuleResult struct {
 	Decls  []DeclRecord `json:"decls"`
 }
 
-func KeyDecl(id uint32) []byte {
+func KeyDeclBlock(blockID uint32) []byte {
 	k := make([]byte, 5+4)
-	copy(k, "decl:")
-	binary.BigEndian.PutUint32(k[5:], id)
+	copy(k, "dblk:")
+	binary.BigEndian.PutUint32(k[5:], blockID)
 	return k
+}
+
+func KeyModRefs(module string) []byte {
+	return []byte("modrefs:" + module)
 }
 
 func KeyTok(tok string) []byte {
@@ -333,6 +338,13 @@ func TokenizeQuery(q string) []string {
 
 // TokenizeDecl extracts up to MaxTokensPerDecl prioritized search tokens for a DeclRecord.
 func TokenizeDecl(d *DeclRecord) []string {
+	return TokenizeDeclWithExtraRefs(d, nil)
+}
+
+// TokenizeDeclWithExtraRefs extracts up to MaxTokensPerDecl prioritized search
+// tokens for d plus optional module-level fallback references (without storing
+// those references on d).
+func TokenizeDeclWithExtraRefs(d *DeclRecord, extraRefs []leanparse.Ref) []string {
 	tokens := make([]string, 0, 24)
 	seen := make(map[string]struct{}, 32)
 	add := func(tok string) bool {
@@ -367,7 +379,7 @@ func TokenizeDecl(d *DeclRecord) []string {
 		return len(tokens) < MaxTokensPerDecl
 	}
 
-	// Priority order: short name, full name, area/subarea/module, doc, refs, sig.
+	// Priority order: short name, full name, area/subarea/module, doc, refs, extraRefs, sig.
 	if !addText(d.Short) {
 		return tokens
 	}
@@ -387,6 +399,19 @@ func TokenizeDecl(d *DeclRecord) []string {
 		return tokens
 	}
 	for _, r := range d.Refs {
+		if !addText(r.Title) {
+			return tokens
+		}
+		if !addText(r.Authors) {
+			return tokens
+		}
+		if r.Year > 0 {
+			if !add(strconv.Itoa(r.Year)) {
+				return tokens
+			}
+		}
+	}
+	for _, r := range extraRefs {
 		if !addText(r.Title) {
 			return tokens
 		}

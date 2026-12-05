@@ -155,8 +155,63 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 
 	var nextID uint32
 	annotatedCount := 0
+	modRefsWritten := make(map[string]struct{}, len(relFiles))
+	curBlock := make([]DeclRecord, 0, DeclBlockSize)
+	var curBlockID uint32
+
+	flushDeclBlock := func() error {
+		if len(curBlock) == 0 {
+			return nil
+		}
+		encoded, err := json.Marshal(curBlock)
+		if err != nil {
+			return fmt.Errorf("marshal decl block %d: %w", curBlockID, err)
+		}
+		if err := batch.Set(KeyDeclBlock(curBlockID), encoded); err != nil {
+			return fmt.Errorf("set decl block %d: %w", curBlockID, err)
+		}
+		curBlock = curBlock[:0]
+		curBlockID++
+		inBatch++
+		if inBatch >= batchSize {
+			if err := flushBatch(); err != nil {
+				return fmt.Errorf("flush decl block batch: %w", err)
+			}
+		}
+		return nil
+	}
+
 	for _, r := range results {
+		modDeclIdx := 0
+		var modRefs []leanparse.Ref
+		modRefsChecked := false
+
 		for _, d := range r.decls {
+			if !modRefsChecked && d.Module != "" {
+				modRefsChecked = true
+				modRefs = ann.LookupModule(d.Module)
+				if len(modRefs) > 0 {
+					if _, written := modRefsWritten[d.Module]; !written {
+						modRefsWritten[d.Module] = struct{}{}
+						encodedRefs, err := json.Marshal(modRefs)
+						if err != nil {
+							_ = batch.Close()
+							return nil, fmt.Errorf("marshal modrefs %s: %w", d.Module, err)
+						}
+						if err := batch.Set(KeyModRefs(d.Module), encodedRefs); err != nil {
+							_ = batch.Close()
+							return nil, fmt.Errorf("set modrefs %s: %w", d.Module, err)
+						}
+						inBatch++
+						if inBatch >= batchSize {
+							if err := flushBatch(); err != nil {
+								return nil, fmt.Errorf("flush modrefs batch: %w", err)
+							}
+						}
+					}
+				}
+			}
+
 			nextID++
 			rec := DeclRecord{
 				ID:      nextID,
@@ -173,23 +228,15 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				Mega:    d.Mega,
 				Refs:    d.Refs,
 			}
-			encoded, err := json.Marshal(&rec)
-			if err != nil {
-				_ = batch.Close()
-				return nil, fmt.Errorf("marshal decl %s: %w", rec.Name, err)
-			}
-			if err := batch.Set(KeyDecl(nextID), encoded); err != nil {
-				_ = batch.Close()
-				return nil, fmt.Errorf("set decl %d: %w", nextID, err)
-			}
-			inBatch++
-			if inBatch >= batchSize {
-				if err := flushBatch(); err != nil {
-					return nil, fmt.Errorf("flush decl batch: %w", err)
+			curBlock = append(curBlock, rec)
+			if len(curBlock) == DeclBlockSize {
+				if err := flushDeclBlock(); err != nil {
+					_ = batch.Close()
+					return nil, err
 				}
 			}
 
-			if len(rec.Refs) > 0 {
+			if len(rec.Refs) > 0 || len(modRefs) > 0 {
 				annotatedCount++
 			}
 			if rec.Area != "" {
@@ -204,13 +251,27 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			if rec.Mega {
 				megaPostings = append(megaPostings, nextID)
 			}
-			if leanparse.IsCarrierKind(rec.Kind) {
+			isCarrier := leanparse.IsCarrierKind(rec.Kind)
+			if isCarrier {
 				carrierPostings = append(carrierPostings, nextID)
 			}
-			for _, tok := range TokenizeDecl(&rec) {
+
+			// Index module-level citation tokens for carriers, megatheorems, and the
+			// first 5 decls in the module so author/title searches find them without
+			// bloating postings across every auxiliary lemma.
+			var extraRefs []leanparse.Ref
+			if len(rec.Refs) == 0 && len(modRefs) > 0 && (modDeclIdx < 5 || isCarrier || rec.Mega) {
+				extraRefs = modRefs
+			}
+			for _, tok := range TokenizeDeclWithExtraRefs(&rec, extraRefs) {
 				tokPostings[tok] = append(tokPostings[tok], nextID)
 			}
+			modDeclIdx++
 		}
+	}
+	if err := flushDeclBlock(); err != nil {
+		_ = batch.Close()
+		return nil, err
 	}
 	if err := flushBatch(); err != nil {
 		return nil, fmt.Errorf("flush final decl batch: %w", err)

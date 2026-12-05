@@ -205,10 +205,9 @@ func mergeRefs(dst, src []Ref, limit int) []Ref {
 	return dst
 }
 
-// Lookup returns up to MaxRefsPerDecl references matching the declaration
-// (trying exact full name, PaperLib-stripped name, short name, and falling back
-// to module-level references).
-func (idx *AnnotationIndex) Lookup(module, fullName, shortName string) []Ref {
+// LookupDeclOnly returns up to MaxRefsPerDecl references that explicitly name
+// the declaration (without falling back to module-level references).
+func (idx *AnnotationIndex) LookupDeclOnly(module, fullName, shortName string) []Ref {
 	if idx == nil {
 		return nil
 	}
@@ -226,10 +225,30 @@ func (idx *AnnotationIndex) Lookup(module, fullName, shortName string) []Ref {
 			out = mergeRefs(out, refs, MaxRefsPerDecl)
 		}
 	}
+	return out
+}
+
+// LookupModule returns up to MaxRefsPerDecl module-level references for module.
+func (idx *AnnotationIndex) LookupModule(module string) []Ref {
+	if idx == nil {
+		return nil
+	}
+	refs, ok := idx.byModule[module]
+	if !ok || len(refs) == 0 {
+		return nil
+	}
+	out := make([]Ref, len(refs))
+	copy(out, refs)
+	return out
+}
+
+// Lookup returns up to MaxRefsPerDecl references matching the declaration
+// (trying exact full name, PaperLib-stripped name, short name, and falling back
+// to module-level references).
+func (idx *AnnotationIndex) Lookup(module, fullName, shortName string) []Ref {
+	out := idx.LookupDeclOnly(module, fullName, shortName)
 	if len(out) == 0 {
-		if refs, ok := idx.byModule[module]; ok {
-			out = mergeRefs(out, refs, MaxRefsPerDecl)
-		}
+		out = idx.LookupModule(module)
 	}
 	return out
 }

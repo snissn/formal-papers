@@ -315,7 +315,7 @@ func ParseSource(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) []Dec
 		}
 
 		sig := extractSignature(lines, i, afterName)
-		refs := ann.Lookup(module, fullName, shortName)
+		refs := ann.LookupDeclOnly(module, fullName, shortName)
 
 		decls = append(decls, Decl{
 			Name:    fullName,

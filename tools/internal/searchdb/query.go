@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/snissn/formal-papers/tools/internal/leanparse"
 	treedb "github.com/snissn/gomap/TreeDB"
 )
 
@@ -33,6 +34,7 @@ type Engine struct {
 	carrierList  []uint32
 	megaSet      map[uint32]struct{}
 	carrierSet   map[uint32]struct{}
+	modRefsCache map[string][]leanparse.Ref
 }
 
 // OpenEngine opens dir in read-only mode and initializes an Engine.
@@ -66,8 +68,9 @@ func NewEngine(db *treedb.DB) (*Engine, error) {
 		return nil, fmt.Errorf("parse meta:manifest: %w", err)
 	}
 	return &Engine{
-		db:       db,
-		manifest: m,
+		db:           db,
+		manifest:     m,
+		modRefsCache: make(map[string][]leanparse.Ref),
 	}, nil
 }
 
@@ -303,13 +306,13 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 			}, nil
 		}
 		end := min(total, offset+limit)
-		hits := make([]DeclRecord, 0, end-offset)
+		pageIDs := make([]uint32, 0, end-offset)
 		for id := uint32(offset + 1); id <= uint32(end); id++ {
-			rec, err := e.hydrateDecl(id)
-			if err != nil {
-				return SearchResult{}, err
-			}
-			hits = append(hits, rec)
+			pageIDs = append(pageIDs, id)
+		}
+		hits, err := e.hydrateDecls(pageIDs, true)
+		if err != nil {
+			return SearchResult{}, err
 		}
 		return SearchResult{
 			Hits:      hits,
@@ -351,13 +354,9 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	if len(terms) == 0 && sortMode == "relevance" {
 		// Pure filtered browse: paginate directly without hydrating extra docs.
 		end := min(total, offset+limit)
-		hits := make([]DeclRecord, 0, end-offset)
-		for _, id := range candidates[offset:end] {
-			rec, err := e.hydrateDecl(id)
-			if err != nil {
-				return SearchResult{}, err
-			}
-			hits = append(hits, rec)
+		hits, err := e.hydrateDecls(candidates[offset:end], true)
+		if err != nil {
+			return SearchResult{}, err
 		}
 		return SearchResult{
 			Hits:      hits,
@@ -374,7 +373,12 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		selectedIDs = e.selectTopIDs(candidates, termLists, exactLastSet, windowCap)
 	}
 
-	hydrated := make([]scoredDecl, 0, len(selectedIDs))
+	recs, err := e.hydrateDecls(selectedIDs, false)
+	if err != nil {
+		return SearchResult{}, err
+	}
+
+	hydrated := make([]scoredDecl, 0, len(recs))
 	qLower := strings.ToLower(strings.TrimSpace(q.Q))
 	idfSum := 0.0
 	totalDocs := float64(max(1, e.manifest.TotalDecls))
@@ -382,11 +386,8 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		idfSum += math.Log1p(totalDocs / float64(max(1, len(tl))))
 	}
 
-	for _, id := range selectedIDs {
-		rec, err := e.hydrateDecl(id)
-		if err != nil {
-			return SearchResult{}, err
-		}
+	for _, rec := range recs {
+		id := rec.ID
 		score := idfSum
 		if exactLastSet != nil {
 			if _, ok := exactLastSet[id]; ok {
@@ -467,6 +468,9 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	hits := make([]DeclRecord, 0, end-offset)
 	for _, s := range hydrated[offset:end] {
 		hits = append(hits, s.rec)
+	}
+	if err := e.attachModRefs(hits); err != nil {
+		return SearchResult{}, err
 	}
 	return SearchResult{
 		Hits:      hits,
@@ -555,19 +559,92 @@ func (e *Engine) computeFacets(candidates []uint32) Facets {
 	}
 }
 
-func (e *Engine) hydrateDecl(id uint32) (DeclRecord, error) {
-	raw, err := e.db.Get(KeyDecl(id))
+// hydrateDecls fetches declarations for ids by grouping requests by blockID
+// (`dblk:<uint32be((id-1)/64)>`) so each 64-decl block is read and decoded at
+// most once. When includeModRefs is true, empty DeclRecord.Refs are lazily
+// populated from `modrefs:<module>`.
+func (e *Engine) hydrateDecls(ids []uint32, includeModRefs bool) ([]DeclRecord, error) {
+	if len(ids) == 0 {
+		return []DeclRecord{}, nil
+	}
+	blocks := make(map[uint32][]DeclRecord, len(ids)/4+1)
+	for _, id := range ids {
+		if id == 0 {
+			return nil, errors.New("invalid decl id 0")
+		}
+		blockID := (id - 1) / DeclBlockSize
+		if _, ok := blocks[blockID]; ok {
+			continue
+		}
+		raw, err := e.db.Get(KeyDeclBlock(blockID))
+		if err != nil {
+			return nil, fmt.Errorf("get decl block %d: %w", blockID, err)
+		}
+		if len(raw) == 0 {
+			return nil, fmt.Errorf("missing decl block %d (for id %d)", blockID, id)
+		}
+		var blk []DeclRecord
+		if err := json.Unmarshal(raw, &blk); err != nil {
+			return nil, fmt.Errorf("unmarshal decl block %d: %w", blockID, err)
+		}
+		blocks[blockID] = blk
+	}
+
+	out := make([]DeclRecord, 0, len(ids))
+	for _, id := range ids {
+		blockID := (id - 1) / DeclBlockSize
+		slot := int((id - 1) % DeclBlockSize)
+		blk := blocks[blockID]
+		if slot < 0 || slot >= len(blk) {
+			return nil, fmt.Errorf("decl id %d out of range for block %d (len=%d)", id, blockID, len(blk))
+		}
+		out = append(out, blk[slot])
+	}
+	if includeModRefs {
+		if err := e.attachModRefs(out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (e *Engine) attachModRefs(recs []DeclRecord) error {
+	for i := range recs {
+		if len(recs[i].Refs) > 0 || recs[i].Module == "" {
+			continue
+		}
+		refs, err := e.getModRefs(recs[i].Module)
+		if err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			recs[i].Refs = refs
+		}
+	}
+	return nil
+}
+
+func (e *Engine) getModRefs(module string) ([]leanparse.Ref, error) {
+	e.mu.RLock()
+	refs, cached := e.modRefsCache[module]
+	e.mu.RUnlock()
+	if cached {
+		return refs, nil
+	}
+	raw, err := e.db.Get(KeyModRefs(module))
 	if err != nil {
-		return DeclRecord{}, fmt.Errorf("get decl %d: %w", id, err)
+		return nil, fmt.Errorf("get modrefs %s: %w", module, err)
 	}
-	if len(raw) == 0 {
-		return DeclRecord{}, fmt.Errorf("missing decl %d", id)
+	var decoded []leanparse.Ref
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, fmt.Errorf("unmarshal modrefs %s: %w", module, err)
+		}
 	}
-	var rec DeclRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return DeclRecord{}, fmt.Errorf("unmarshal decl %d: %w", id, err)
-	}
-	return rec, nil
+	e.mu.Lock()
+	e.modRefsCache[module] = decoded
+	e.mu.Unlock()
+	return decoded, nil
 }
 
 // Module returns all declarations indexed for the given Lean module name.
@@ -576,17 +653,13 @@ func (e *Engine) Module(module string) (ModuleResult, error) {
 	if err != nil {
 		return ModuleResult{}, err
 	}
-	decls := make([]DeclRecord, 0, len(ids))
+	decls, err := e.hydrateDecls(ids, true)
+	if err != nil {
+		return ModuleResult{}, err
+	}
 	file := ""
-	for _, id := range ids {
-		rec, err := e.hydrateDecl(id)
-		if err != nil {
-			return ModuleResult{}, err
-		}
-		if file == "" {
-			file = rec.File
-		}
-		decls = append(decls, rec)
+	if len(decls) > 0 {
+		file = decls[0].File
 	}
 	return ModuleResult{
 		Module: module,

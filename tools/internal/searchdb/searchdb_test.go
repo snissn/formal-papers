@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -271,5 +273,81 @@ func TestPackDir_EnforcesBudget(t *testing.T) {
 	_, err := PackDir(work, filepath.Join(t.TempDir(), "out"), &Manifest{SchemaVersion: SchemaVersion}, 1)
 	if err == nil {
 		t.Fatal("expected PackDir to fail when pack exceeds maxPackMB")
+	}
+}
+
+func TestBlockPackingAndModuleRefHydration(t *testing.T) {
+	repo := t.TempDir()
+	var sb strings.Builder
+	sb.WriteString("module\nnamespace PaperLib.Statistics.Survey\n")
+	for i := 1; i <= 130; i++ {
+		fmt.Fprintf(&sb, "theorem thm_%03d (x : Nat) : x = x := rfl\n", i)
+	}
+	sb.WriteString("end PaperLib.Statistics.Survey\n")
+
+	leanPath := filepath.Join(repo, "PaperLib", "Statistics", "Survey", "Horvitz.lean")
+	if err := os.MkdirAll(filepath.Dir(leanPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leanPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	annPath := filepath.Join(repo, "annotations", "PaperLib", "Statistics", "Survey", "Horvitz.jsonl")
+	if err := os.MkdirAll(filepath.Dir(annPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jsonl := `{"relation":"relatedMatch","object":[{"location":{"module":"PaperLib.Statistics.Survey.Horvitz"}}],"subject":[{"uri":"https://doi.org/10.2307/ht","citation":{"title":"A Generalization of Sampling Without Replacement","author":[{"family":"Horvitz"},{"family":"Thompson"}],"issued":{"date-parts":[[1952]]},"DOI":"10.2307/ht"}}]}
+`
+	if err := os.WriteFile(annPath, []byte(jsonl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	manifest, err := BuildIndex(BuildOptions{RepoDir: repo, WorkDir: workDir, Workers: 1})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	if manifest.TotalDecls != 130 || manifest.AnnotatedCount != 130 {
+		t.Fatalf("expected 130 decls / 130 annotated, got %+v", manifest)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Verify searching module-level citation author finds results and lazily attaches modrefs.
+	res, err := eng.Search(SearchQuery{Q: "horvitz thompson", Limit: 10})
+	if err != nil {
+		t.Fatalf("search horvitz thompson: %v", err)
+	}
+	if res.Total == 0 || len(res.Hits) == 0 {
+		t.Fatalf("expected hits for module-level citation author, got %+v", res)
+	}
+	if len(res.Hits[0].Refs) != 1 || res.Hits[0].Refs[0].Authors != "Horvitz, Thompson" {
+		t.Fatalf("expected lazily merged modrefs on search hit, got %+v", res.Hits[0].Refs)
+	}
+
+	// Verify pagination across the 3rd 64-decl block (ids 129..130).
+	page3, err := eng.Search(SearchQuery{Offset: 128, Limit: 10})
+	if err != nil {
+		t.Fatalf("browse page 3: %v", err)
+	}
+	if len(page3.Hits) != 2 || page3.Hits[0].ID != 129 || page3.Hits[1].ID != 130 {
+		t.Fatalf("expected IDs 129..130 from 3rd dblk, got %+v", page3.Hits)
+	}
+	if len(page3.Hits[1].Refs) != 1 || page3.Hits[1].Refs[0].Year != 1952 {
+		t.Fatalf("expected modrefs on 3rd-block hit, got %+v", page3.Hits[1].Refs)
+	}
+
+	// Verify Module() returns all 130 decls with modrefs hydrated.
+	mod, err := eng.Module("PaperLib.Statistics.Survey.Horvitz")
+	if err != nil {
+		t.Fatalf("Module: %v", err)
+	}
+	if len(mod.Decls) != 130 || len(mod.Decls[129].Refs) != 1 {
+		t.Fatalf("expected 130 module decls with modrefs, got len=%d refs=%+v", len(mod.Decls), mod.Decls[len(mod.Decls)-1].Refs)
 	}
 }
