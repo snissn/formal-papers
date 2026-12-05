@@ -1,0 +1,353 @@
+package searchdb
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func createSampleRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{
+  "schema_version": 1,
+  "areas": {"Algebra": {}, "Topology": {}},
+  "legacy_l2_redirects": {
+    "Topology/BMetricSpace": {"target": "Topology/MetricSpace", "reason": "test"}
+  }
+}`)
+
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", `module
+namespace PaperLib.Algebra.Lie
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+/-- Drinfeld's coboundary criterion for semisimple Lie algebras. -/
+theorem isCoboundary_of_isKilling (R L : Type*) : True := by
+  trivial
+
+/-- Kac-Roan-Wakimoto minimal quantum Hamiltonian reduction. -/
+megatheorem kac_roan_wakimoto_minimal_qhr (x : Nat) : x = x
+
+private theorem secret_helper : True := trivial
+
+end PaperLib.Algebra.Lie
+`)
+
+	mustWrite("PaperLib/Topology/BMetricSpace/Complete.lean", `module
+namespace PaperLib.Topology.MetricSpace
+
+/-- A complete metric space carrier. -/
+class CompleteSpace (X : Type*) where
+  complete : True
+
+/-- Banach fixed point theorem. -/
+lemma banach_fixed_point (X : Type*) : True := trivial
+
+end PaperLib.Topology.MetricSpace
+`)
+
+	mustWrite("annotations/PaperLib/Algebra/Lie/Bialgebra.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Algebra.Lie.Bialgebra","declaration":"Algebra.Lie.LieBialgebra"}}],"subject":[{"uri":"https://doi.org/10.1007/drinfeld","citation":{"title":"Quantum Groups and Lie Bialgebras","author":[{"family":"Drinfeld","given":"V."}],"issued":{"date-parts":[[1987]]},"DOI":"10.1007/drinfeld"}}]}
+`)
+	return repo
+}
+
+func TestEndToEnd_BuildPackUnpackReopenSearchAndFacets(t *testing.T) {
+	repo := createSampleRepo(t)
+	workDir := filepath.Join(t.TempDir(), "work")
+	outDir := filepath.Join(t.TempDir(), "out")
+
+	manifest, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "deadbeef",
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	if manifest.TotalFiles != 2 {
+		t.Fatalf("expected 2 files, got %d", manifest.TotalFiles)
+	}
+	if manifest.TotalDecls != 5 {
+		t.Fatalf("expected 5 public decls, got %d", manifest.TotalDecls)
+	}
+	if manifest.MegatheoremCount != 1 {
+		t.Fatalf("expected 1 megatheorem, got %d", manifest.MegatheoremCount)
+	}
+	if manifest.AnnotatedCount != 1 {
+		t.Fatalf("expected 1 annotated decl, got %d", manifest.AnnotatedCount)
+	}
+
+	packedManifest, err := PackDir(workDir, outDir, manifest, DefaultMaxPackMB)
+	if err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+	if packedManifest.PackBytes <= 0 || packedManifest.PackSHA256 == "" {
+		t.Fatalf("expected non-empty pack metadata: %+v", packedManifest)
+	}
+	for _, fn := range []string{DefaultPackFileName, "manifest.json", "SHA256SUMS"} {
+		if _, err := os.Stat(filepath.Join(outDir, fn)); err != nil {
+			t.Fatalf("expected output artifact %s: %v", fn, err)
+		}
+	}
+
+	unpackDir := filepath.Join(t.TempDir(), "unpacked")
+	packPath := filepath.Join(outDir, DefaultPackFileName)
+	if err := UnpackTarGz(packPath, unpackDir, DefaultMaxPackMB); err != nil {
+		t.Fatalf("UnpackTarGz: %v", err)
+	}
+
+	eng, err := OpenEngine(unpackDir)
+	if err != nil {
+		t.Fatalf("OpenEngine (ReadOnly): %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Stats check.
+	stats := eng.Stats()
+	if stats.Manifest.TotalDecls != 5 {
+		t.Fatalf("stats TotalDecls=%d, want 5", stats.Manifest.TotalDecls)
+	}
+
+	// Empty query (browse mode) with live facets.
+	browse, err := eng.Search(SearchQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("browse Search: %v", err)
+	}
+	if browse.Total != 5 || len(browse.Hits) != 5 {
+		t.Fatalf("browse expected 5 hits, got total=%d hits=%d", browse.Total, len(browse.Hits))
+	}
+	if browse.Facets.Megatheorems != 1 || browse.Facets.Carriers != 2 {
+		t.Fatalf("unexpected browse facets: %+v", browse.Facets)
+	}
+
+	// Exact + citation search.
+	res, err := eng.Search(SearchQuery{Q: "drinfeld"})
+	if err != nil {
+		t.Fatalf("search drinfeld: %v", err)
+	}
+	if res.Total < 1 {
+		t.Fatalf("expected drinfeld hits, got 0")
+	}
+
+	// Identifier containing indexed stopwords (`of`) must match cleanly.
+	stopRes, err := eng.Search(SearchQuery{Q: "isCoboundary_of_isKilling"})
+	if err != nil {
+		t.Fatalf("search isCoboundary_of_isKilling: %v", err)
+	}
+	if stopRes.Total != 1 || stopRes.Hits[0].Short != "isCoboundary_of_isKilling" {
+		t.Fatalf("expected isCoboundary_of_isKilling hit, got %+v", stopRes)
+	}
+
+	// Prefix search for as-you-type responsiveness.
+	pref, err := eng.Search(SearchQuery{Q: "bialg"})
+	if err != nil {
+		t.Fatalf("prefix search bialg: %v", err)
+	}
+	if pref.Total < 1 || pref.Hits[0].Short != "LieBialgebra" {
+		t.Fatalf("expected LieBialgebra on prefix 'bialg', got %+v", pref.Hits)
+	}
+	if len(pref.Hits[0].Refs) != 1 || pref.Hits[0].Refs[0].Authors != "Drinfeld" {
+		t.Fatalf("expected citation attached to LieBialgebra, got %+v", pref.Hits[0].Refs)
+	}
+
+	// Faceted filters: megaOnly, carriersOnly, area.
+	megaRes, err := eng.Search(SearchQuery{MegaOnly: true})
+	if err != nil {
+		t.Fatalf("megaOnly search: %v", err)
+	}
+	if megaRes.Total != 1 || megaRes.Hits[0].Short != "kac_roan_wakimoto_minimal_qhr" {
+		t.Fatalf("unexpected megaOnly result: %+v", megaRes)
+	}
+
+	carrierRes, err := eng.Search(SearchQuery{CarriersOnly: true, Area: "Topology"})
+	if err != nil {
+		t.Fatalf("carriers+area search: %v", err)
+	}
+	if carrierRes.Total != 1 || carrierRes.Hits[0].Short != "CompleteSpace" || carrierRes.Hits[0].Subarea != "MetricSpace" {
+		t.Fatalf("unexpected topology carrier result (taxonomy redirect should apply): %+v", carrierRes.Hits)
+	}
+
+	// Module lookup.
+	modRes, err := eng.Module("PaperLib.Algebra.Lie.Bialgebra")
+	if err != nil {
+		t.Fatalf("Module: %v", err)
+	}
+	if len(modRes.Decls) != 3 || modRes.File != "PaperLib/Algebra/Lie/Bialgebra.lean" {
+		t.Fatalf("unexpected module result: %+v", modRes)
+	}
+}
+
+func TestUnpackTarGz_RejectsPathTraversalAndCorruptArchive(t *testing.T) {
+	// 1. Corrupt gzip.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.tar.gz")
+	if err := os.WriteFile(corruptPath, []byte("not-a-gzip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnpackTarGz(corruptPath, filepath.Join(t.TempDir(), "d1"), 95); err == nil {
+		t.Fatal("expected error for corrupt gzip")
+	}
+
+	// 2. Path traversal entry.
+	travPath := filepath.Join(t.TempDir(), "traversal.tar.gz")
+	f, err := os.Create(travPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	body := []byte("evil")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "../escape.txt",
+		Mode:     0o644,
+		Size:     int64(len(body)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	_ = f.Close()
+
+	if err := UnpackTarGz(travPath, filepath.Join(t.TempDir(), "d2"), 95); err == nil {
+		t.Fatal("expected error for path traversal tar entry")
+	}
+
+	// 3. Symlink entry.
+	symPath := filepath.Join(t.TempDir(), "symlink.tar.gz")
+	f2, err := os.Create(symPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz2 := gzip.NewWriter(f2)
+	tw2 := tar.NewWriter(gz2)
+	if err := tw2.WriteHeader(&tar.Header{
+		Name:     "link",
+		Linkname: "/etc/passwd",
+		Typeflag: tar.TypeSymlink,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw2.Close()
+	_ = gz2.Close()
+	_ = f2.Close()
+
+	if err := UnpackTarGz(symPath, filepath.Join(t.TempDir(), "d3"), 95); err == nil {
+		t.Fatal("expected error for symlink tar entry")
+	}
+}
+
+func TestPackDir_EnforcesBudget(t *testing.T) {
+	work := t.TempDir()
+	// Create a 2 MiB incompressible file to exceed a 1 MiB budget.
+	data := make([]byte, 2<<20)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "payload.bin"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PackDir(work, filepath.Join(t.TempDir(), "out"), &Manifest{SchemaVersion: SchemaVersion}, 1)
+	if err == nil {
+		t.Fatal("expected PackDir to fail when pack exceeds maxPackMB")
+	}
+}
+
+func TestBlockPackingAndModuleRefHydration(t *testing.T) {
+	repo := t.TempDir()
+	var sb strings.Builder
+	sb.WriteString("module\nnamespace PaperLib.Statistics.Survey\n")
+	for i := 1; i <= 130; i++ {
+		fmt.Fprintf(&sb, "theorem thm_%03d (x : Nat) : x = x := rfl\n", i)
+	}
+	sb.WriteString("end PaperLib.Statistics.Survey\n")
+
+	leanPath := filepath.Join(repo, "PaperLib", "Statistics", "Survey", "Horvitz.lean")
+	if err := os.MkdirAll(filepath.Dir(leanPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leanPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	annPath := filepath.Join(repo, "annotations", "PaperLib", "Statistics", "Survey", "Horvitz.jsonl")
+	if err := os.MkdirAll(filepath.Dir(annPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jsonl := `{"relation":"relatedMatch","object":[{"location":{"module":"PaperLib.Statistics.Survey.Horvitz"}}],"subject":[{"uri":"https://doi.org/10.2307/ht","citation":{"title":"A Generalization of Sampling Without Replacement","author":[{"family":"Horvitz"},{"family":"Thompson"}],"issued":{"date-parts":[[1952]]},"DOI":"10.2307/ht"}}]}
+`
+	if err := os.WriteFile(annPath, []byte(jsonl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	manifest, err := BuildIndex(BuildOptions{RepoDir: repo, WorkDir: workDir, Workers: 1})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	if manifest.TotalDecls != 130 || manifest.AnnotatedCount != 130 {
+		t.Fatalf("expected 130 decls / 130 annotated, got %+v", manifest)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Verify searching module-level citation author finds results and lazily attaches modrefs.
+	res, err := eng.Search(SearchQuery{Q: "horvitz thompson", Limit: 10})
+	if err != nil {
+		t.Fatalf("search horvitz thompson: %v", err)
+	}
+	if res.Total == 0 || len(res.Hits) == 0 {
+		t.Fatalf("expected hits for module-level citation author, got %+v", res)
+	}
+	if len(res.Hits[0].Refs) != 1 || res.Hits[0].Refs[0].Authors != "Horvitz, Thompson" {
+		t.Fatalf("expected lazily merged modrefs on search hit, got %+v", res.Hits[0].Refs)
+	}
+
+	// Verify pagination across the 3rd 64-decl block (ids 129..130).
+	page3, err := eng.Search(SearchQuery{Offset: 128, Limit: 10})
+	if err != nil {
+		t.Fatalf("browse page 3: %v", err)
+	}
+	if len(page3.Hits) != 2 || page3.Hits[0].ID != 129 || page3.Hits[1].ID != 130 {
+		t.Fatalf("expected IDs 129..130 from 3rd dblk, got %+v", page3.Hits)
+	}
+	if len(page3.Hits[1].Refs) != 1 || page3.Hits[1].Refs[0].Year != 1952 {
+		t.Fatalf("expected modrefs on 3rd-block hit, got %+v", page3.Hits[1].Refs)
+	}
+
+	// Verify Module() returns all 130 decls with modrefs hydrated.
+	mod, err := eng.Module("PaperLib.Statistics.Survey.Horvitz")
+	if err != nil {
+		t.Fatalf("Module: %v", err)
+	}
+	if len(mod.Decls) != 130 || len(mod.Decls[129].Refs) != 1 {
+		t.Fatalf("expected 130 module decls with modrefs, got len=%d refs=%+v", len(mod.Decls), mod.Decls[len(mod.Decls)-1].Refs)
+	}
+}
