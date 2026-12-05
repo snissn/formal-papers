@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"syscall/js"
 
 	"github.com/snissn/formal-papers/tools/internal/searchdb"
+	treedb "github.com/snissn/gomap/TreeDB"
 )
 
 type request struct {
@@ -84,6 +86,120 @@ func intField(a js.Value, key string, def int) int {
 	return def
 }
 
+type readResult struct {
+	data []byte
+	err  error
+}
+
+type jsRemoteReaderAt struct {
+	path string
+	size int64
+}
+
+func (r *jsRemoteReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, errors.New("negative offset")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off >= r.size {
+		return 0, io.EOF
+	}
+	want := len(p)
+	hitEOF := false
+	if off+int64(want) > r.size {
+		want = int(r.size - off)
+		hitEOF = true
+	}
+
+	ch := make(chan readResult, 1)
+	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		var res readResult
+		switch {
+		case len(args) > 0 && !args[0].IsNull() && !args[0].IsUndefined():
+			msg := args[0].String()
+			if args[0].Type() == js.TypeObject {
+				if m := args[0].Get("message"); m.Type() == js.TypeString && m.String() != "" {
+					msg = m.String()
+				}
+			}
+			res.err = errors.New(msg)
+		case len(args) >= 2 && !args[1].IsNull() && !args[1].IsUndefined():
+			n := args[1].Get("byteLength").Int()
+			buf := make([]byte, n)
+			if n > 0 {
+				js.CopyBytesToGo(buf, args[1])
+			}
+			res.data = buf
+		default:
+			res.err = errors.New("treedbReadRemoteRange returned no data")
+		}
+		select {
+		case ch <- res:
+		default:
+		}
+		return nil
+	})
+	defer cb.Release()
+
+	js.Global().Call("treedbReadRemoteRange", r.path, float64(off), want, cb)
+	res := <-ch
+	if res.err != nil {
+		return 0, res.err
+	}
+	n := copy(p, res.data)
+	if hitEOF || n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (r *jsRemoteReaderAt) Close() error {
+	return nil
+}
+
+func parseRemoteSegments(a js.Value) ([]treedb.RemoteValueLogSegment, error) {
+	raw := a.Get("remoteSegments")
+	if raw.IsUndefined() || raw.IsNull() {
+		return nil, nil
+	}
+	if raw.Type() != js.TypeObject {
+		return nil, errors.New("remoteSegments must be an array")
+	}
+	length := raw.Length()
+	if length == 0 {
+		return nil, nil
+	}
+	segs := make([]treedb.RemoteValueLogSegment, 0, length)
+	for i := 0; i < length; i++ {
+		item := raw.Index(i)
+		if item.Type() != js.TypeObject || item.IsNull() {
+			return nil, fmt.Errorf("remoteSegments[%d] must be an object", i)
+		}
+		p := stringField(item, "path", "")
+		if p == "" {
+			return nil, fmt.Errorf("remoteSegments[%d].path is required", i)
+		}
+		sizeVal := item.Get("size")
+		if sizeVal.Type() != js.TypeNumber {
+			return nil, fmt.Errorf("remoteSegments[%d].size must be a number", i)
+		}
+		sz := int64(sizeVal.Float())
+		if sz < 0 {
+			return nil, fmt.Errorf("remoteSegments[%d].size must be non-negative", i)
+		}
+		r := &jsRemoteReaderAt{path: p, size: sz}
+		segs = append(segs, treedb.RemoteValueLogSegment{
+			Path:   p,
+			Size:   sz,
+			Reader: r,
+			Closer: r,
+		})
+	}
+	return segs, nil
+}
+
 func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, error) {
 	null := js.Null()
 	if a.Type() != js.TypeObject || a.IsNull() || a.Get("op").Type() != js.TypeString {
@@ -97,7 +213,16 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 			eng = nil
 		}
 		dir := stringField(a, "dir", "/db")
-		next, err := searchdb.OpenEngine(dir)
+		remoteSegs, err := parseRemoteSegments(a)
+		if err != nil {
+			return nil, null, err
+		}
+		var next *searchdb.Engine
+		if len(remoteSegs) > 0 {
+			next, err = searchdb.OpenEngineReadOnlyRemote(dir, remoteSegs)
+		} else {
+			next, err = searchdb.OpenEngine(dir)
+		}
 		if err != nil {
 			return nil, null, err
 		}

@@ -5,10 +5,16 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	treedb "github.com/snissn/gomap/TreeDB"
 )
 
 func createSampleRepo(t *testing.T) string {
@@ -350,4 +356,180 @@ func TestBlockPackingAndModuleRefHydration(t *testing.T) {
 	if len(mod.Decls) != 130 || len(mod.Decls[129].Refs) != 1 {
 		t.Fatalf("expected 130 module decls with modrefs, got len=%d refs=%+v", len(mod.Decls), mod.Decls[len(mod.Decls)-1].Refs)
 	}
+}
+
+type countingReaderAt struct {
+	f     *os.File
+	calls *atomic.Int64
+	bytes *atomic.Int64
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.f.ReadAt(p, off)
+	c.calls.Add(1)
+	c.bytes.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReaderAt) Close() error {
+	return c.f.Close()
+}
+
+func TestRemoteValueLogLazyOpenAndSearch(t *testing.T) {
+	repo := createSampleRepo(t)
+	workDir := filepath.Join(t.TempDir(), "work")
+	outDir := filepath.Join(t.TempDir(), "out")
+
+	manifest, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "cafebabe",
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	packed, err := PackDir(workDir, outDir, manifest, DefaultMaxPackMB)
+	if err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+	if packed.MetaFile != DefaultMetaFileName || packed.MetaBytes <= 0 || packed.MetaSHA256 == "" {
+		t.Fatalf("expected valid meta pack metadata, got %+v", packed)
+	}
+	if packed.BlockSize != DefaultRangeBlockSize {
+		t.Fatalf("expected BlockSize=%d, got %d", DefaultRangeBlockSize, packed.BlockSize)
+	}
+	if len(packed.RemoteSegments) == 0 {
+		t.Fatalf("expected len(RemoteSegments) > 0, got 0")
+	}
+	metaPackPath := filepath.Join(outDir, DefaultMetaFileName)
+	if _, err := os.Stat(metaPackPath); err != nil {
+		t.Fatalf("expected %s to exist: %v", DefaultMetaFileName, err)
+	}
+
+	var totalSegBytes int64
+	for _, seg := range packed.RemoteSegments {
+		if seg.Size <= 0 || seg.Blocks <= 0 || seg.SHA256 == "" {
+			t.Fatalf("invalid remote segment metadata: %+v", seg)
+		}
+		if seg.URL != "./release/segments/"+seg.Path {
+			t.Fatalf("unexpected remote segment URL %q for path %q", seg.URL, seg.Path)
+		}
+		segDiskPath := filepath.Join(outDir, "segments", filepath.FromSlash(seg.Path))
+		st, err := os.Stat(segDiskPath)
+		if err != nil {
+			t.Fatalf("expected segment file %s: %v", segDiskPath, err)
+		}
+		if st.Size() != seg.Size {
+			t.Fatalf("segment %s size mismatch: stat=%d manifest=%d", seg.Path, st.Size(), seg.Size)
+		}
+		totalSegBytes += seg.Size
+	}
+	t.Logf("pack_bytes=%d meta_bytes=%d remote_segments=%d total_segment_bytes=%d",
+		packed.PackBytes, packed.MetaBytes, len(packed.RemoteSegments), totalSegBytes)
+
+	// Unpack ONLY formal-papers-meta.tar.gz and assert 0 .log files exist on disk.
+	metaUnpackDir := filepath.Join(t.TempDir(), "meta_unpacked")
+	if err := UnpackTarGz(metaPackPath, metaUnpackDir, DefaultMaxPackMB); err != nil {
+		t.Fatalf("UnpackTarGz(meta): %v", err)
+	}
+	var foundLogs []string
+	if err := filepath.WalkDir(metaUnpackDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".log") {
+			foundLogs = append(foundLogs, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk metaUnpackDir: %v", err)
+	}
+	if len(foundLogs) != 0 {
+		t.Fatalf("expected 0 .log files in meta unpack dir, found: %v", foundLogs)
+	}
+
+	// Unpack full pack for baseline parity comparison.
+	fullUnpackDir := filepath.Join(t.TempDir(), "full_unpacked")
+	if err := UnpackTarGz(filepath.Join(outDir, DefaultPackFileName), fullUnpackDir, DefaultMaxPackMB); err != nil {
+		t.Fatalf("UnpackTarGz(full): %v", err)
+	}
+	fullEng, err := OpenEngine(fullUnpackDir)
+	if err != nil {
+		t.Fatalf("OpenEngine(full): %v", err)
+	}
+	defer func() { _ = fullEng.Close() }()
+
+	// Open meta-only dir with counting io.ReaderAt remote segments.
+	var readCalls atomic.Int64
+	var readBytes atomic.Int64
+	remoteSegs := make([]treedb.RemoteValueLogSegment, 0, len(packed.RemoteSegments))
+	for _, seg := range packed.RemoteSegments {
+		segDiskPath := filepath.Join(outDir, "segments", filepath.FromSlash(seg.Path))
+		f, err := os.Open(segDiskPath)
+		if err != nil {
+			t.Fatalf("open remote segment %s: %v", segDiskPath, err)
+		}
+		r := &countingReaderAt{f: f, calls: &readCalls, bytes: &readBytes}
+		var _ io.ReaderAt = r
+		var _ io.Closer = r
+		remoteSegs = append(remoteSegs, treedb.RemoteValueLogSegment{
+			Path:   seg.Path,
+			Size:   seg.Size,
+			Reader: r,
+			Closer: r,
+		})
+	}
+
+	remoteEng, err := OpenEngineReadOnlyRemote(metaUnpackDir, remoteSegs)
+	if err != nil {
+		t.Fatalf("OpenEngineReadOnlyRemote: %v", err)
+	}
+	defer func() { _ = remoteEng.Close() }()
+
+	if !reflect.DeepEqual(remoteEng.Stats(), fullEng.Stats()) {
+		t.Fatalf("Stats mismatch:\nremote=%+v\nfull=%+v", remoteEng.Stats(), fullEng.Stats())
+	}
+
+	queries := []SearchQuery{
+		{Limit: 10},
+		{Q: "drinfeld"},
+		{Q: "isCoboundary_of_isKilling"},
+		{Q: "bialg"},
+		{MegaOnly: true},
+		{CarriersOnly: true, Area: "Topology"},
+	}
+	for _, q := range queries {
+		got, err := remoteEng.Search(q)
+		if err != nil {
+			t.Fatalf("remoteEng.Search(%+v): %v", q, err)
+		}
+		want, err := fullEng.Search(q)
+		if err != nil {
+			t.Fatalf("fullEng.Search(%+v): %v", q, err)
+		}
+		got.ElapsedMs = 0
+		want.ElapsedMs = 0
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Search(%+v) parity mismatch:\nremote=%+v\nfull=%+v", q, got, want)
+		}
+	}
+
+	gotMod, err := remoteEng.Module("PaperLib.Algebra.Lie.Bialgebra")
+	if err != nil {
+		t.Fatalf("remoteEng.Module: %v", err)
+	}
+	wantMod, err := fullEng.Module("PaperLib.Algebra.Lie.Bialgebra")
+	if err != nil {
+		t.Fatalf("fullEng.Module: %v", err)
+	}
+	if !reflect.DeepEqual(gotMod, wantMod) {
+		t.Fatalf("Module parity mismatch:\nremote=%+v\nfull=%+v", gotMod, wantMod)
+	}
+
+	if readCalls.Load() == 0 || readBytes.Load() == 0 {
+		t.Fatalf("expected lazy remote ReadAt calls > 0, got calls=%d bytes=%d", readCalls.Load(), readBytes.Load())
+	}
+	t.Logf("lazy remote ReadAt calls=%d bytes=%d", readCalls.Load(), readBytes.Load())
 }

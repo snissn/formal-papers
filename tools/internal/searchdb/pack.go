@@ -23,8 +23,118 @@ const (
 	maxUnpackedTotal    = 512 << 20
 )
 
-// PackDir archives a closed TreeDB workDir into outDir/formal-papers-treedb.tar.gz,
-// writes manifest.json and SHA256SUMS, and enforces pack and index.db ceilings.
+type packEntry struct {
+	absPath string
+	relPath string
+	size    int64
+}
+
+func remoteSegmentRelPath(relSlash string) (string, bool) {
+	if !strings.HasSuffix(relSlash, ".log") {
+		return "", false
+	}
+	trimmed := strings.TrimPrefix(relSlash, "maindb/")
+	if strings.HasPrefix(trimmed, "value_vlog/") || strings.HasPrefix(trimmed, "leaf_vlog/") {
+		return trimmed, true
+	}
+	return "", false
+}
+
+func writeTarGz(destPath string, entries []packEntry) (int64, string, error) {
+	f, err := os.Create(destPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("create archive %s: %w", destPath, err)
+	}
+	hasher := sha256.New()
+	mw := io.MultiWriter(f, hasher)
+	gz, err := gzip.NewWriterLevel(mw, gzip.BestCompression)
+	if err != nil {
+		_ = f.Close()
+		return 0, "", err
+	}
+	tw := tar.NewWriter(gz)
+
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Name:     e.relPath,
+			Mode:     0o644,
+			Size:     e.size,
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return 0, "", fmt.Errorf("write tar header %s: %w", e.relPath, err)
+		}
+		src, err := os.Open(e.absPath)
+		if err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return 0, "", fmt.Errorf("open %s: %w", e.relPath, err)
+		}
+		if _, err := io.Copy(tw, src); err != nil {
+			_ = src.Close()
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return 0, "", fmt.Errorf("copy %s: %w", e.relPath, err)
+		}
+		_ = src.Close()
+	}
+
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		_ = f.Close()
+		return 0, "", fmt.Errorf("close tar: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		_ = f.Close()
+		return 0, "", fmt.Errorf("close gzip: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, "", fmt.Errorf("close archive %s: %w", destPath, err)
+	}
+
+	st, err := os.Stat(destPath)
+	if err != nil {
+		return 0, "", err
+	}
+	return st.Size(), hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func copyFileAndHash(srcPath, dstPath string) (int64, string, error) {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return 0, "", fmt.Errorf("create segment dir: %w", err)
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("open segment %s: %w", srcPath, err)
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, "", fmt.Errorf("create segment %s: %w", dstPath, err)
+	}
+	hasher := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(dst, hasher), src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return 0, "", fmt.Errorf("copy segment %s: %w", srcPath, copyErr)
+	}
+	if closeErr != nil {
+		return 0, "", fmt.Errorf("close segment %s: %w", dstPath, closeErr)
+	}
+	return n, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// PackDir archives a closed TreeDB workDir into outDir/formal-papers-treedb.tar.gz
+// (full offline pack), outDir/formal-papers-meta.tar.gz (index-local metadata pack
+// excluding value_vlog/*.log and leaf_vlog/*.log), and outDir/segments/<path>
+// (immutable value-log/leaf-log segments for HTTP Range lazy loading), writes
+// manifest.json and SHA256SUMS, and enforces pack and index.db ceilings.
 func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manifest, error) {
 	if maxPackMB <= 0 {
 		maxPackMB = DefaultMaxPackMB
@@ -33,11 +143,6 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 		return nil, fmt.Errorf("create out dir: %w", err)
 	}
 
-	type packEntry struct {
-		absPath string
-		relPath string
-		size    int64
-	}
 	var entries []packEntry
 	var indexDBBytes int64
 
@@ -90,78 +195,80 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].relPath < entries[j].relPath })
 
+	// 1. Write full pack (formal-papers-treedb.tar.gz) for GitHub Release / CLI offline use.
 	packPath := filepath.Join(outDir, DefaultPackFileName)
-	f, err := os.Create(packPath)
-	if err != nil {
-		return nil, fmt.Errorf("create pack file: %w", err)
-	}
-	hasher := sha256.New()
-	mw := io.MultiWriter(f, hasher)
-	gz, err := gzip.NewWriterLevel(mw, gzip.BestCompression)
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	tw := tar.NewWriter(gz)
-
-	for _, e := range entries {
-		hdr := &tar.Header{
-			Name:     e.relPath,
-			Mode:     0o644,
-			Size:     e.size,
-			Typeflag: tar.TypeReg,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			_ = f.Close()
-			return nil, fmt.Errorf("write tar header %s: %w", e.relPath, err)
-		}
-		src, err := os.Open(e.absPath)
-		if err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			_ = f.Close()
-			return nil, fmt.Errorf("open %s: %w", e.relPath, err)
-		}
-		if _, err := io.Copy(tw, src); err != nil {
-			_ = src.Close()
-			_ = tw.Close()
-			_ = gz.Close()
-			_ = f.Close()
-			return nil, fmt.Errorf("copy %s: %w", e.relPath, err)
-		}
-		_ = src.Close()
-	}
-
-	if err := tw.Close(); err != nil {
-		_ = gz.Close()
-		_ = f.Close()
-		return nil, fmt.Errorf("close tar: %w", err)
-	}
-	if err := gz.Close(); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("close gzip: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return nil, fmt.Errorf("close pack file: %w", err)
-	}
-
-	st, err := os.Stat(packPath)
+	packSize, packSHA, err := writeTarGz(packPath, entries)
 	if err != nil {
 		return nil, err
 	}
 	maxPackBytes := int64(maxPackMB) << 20
-	if st.Size() > maxPackBytes {
+	if packSize > maxPackBytes {
 		_ = os.Remove(packPath)
-		return nil, fmt.Errorf("pack size %d bytes exceeds --max-pack-mb=%d (%d bytes)", st.Size(), maxPackMB, maxPackBytes)
+		return nil, fmt.Errorf("pack size %d bytes exceeds --max-pack-mb=%d (%d bytes)", packSize, maxPackMB, maxPackBytes)
 	}
 
-	packSHA := hex.EncodeToString(hasher.Sum(nil))
+	// 2. Partition into meta-pack entries and remote value-log/leaf-log segments.
+	var metaEntries []packEntry
+	type remoteEntry struct {
+		entry   packEntry
+		segPath string
+	}
+	var remoteEntries []remoteEntry
+	for _, e := range entries {
+		if segPath, ok := remoteSegmentRelPath(e.relPath); ok {
+			remoteEntries = append(remoteEntries, remoteEntry{entry: e, segPath: segPath})
+		} else {
+			metaEntries = append(metaEntries, e)
+		}
+	}
+
+	// 3. Write meta pack (formal-papers-meta.tar.gz) containing all non-segment files.
+	var metaSize int64
+	var metaSHA string
+	if len(metaEntries) > 0 {
+		metaPath := filepath.Join(outDir, DefaultMetaFileName)
+		metaSize, metaSHA, err = writeTarGz(metaPath, metaEntries)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. Copy excluded value_vlog/*.log and leaf_vlog/*.log files into outDir/segments/.
+	segmentsRoot := filepath.Join(outDir, "segments")
+	if err := os.RemoveAll(segmentsRoot); err != nil {
+		return nil, fmt.Errorf("clean segments dir: %w", err)
+	}
+	var remoteSegs []RemoteSegmentMeta
+	if len(remoteEntries) > 0 {
+		remoteSegs = make([]RemoteSegmentMeta, 0, len(remoteEntries))
+		for _, re := range remoteEntries {
+			dst := filepath.Join(segmentsRoot, filepath.FromSlash(re.segPath))
+			n, segSHA, err := copyFileAndHash(re.entry.absPath, dst)
+			if err != nil {
+				return nil, err
+			}
+			blocks := int((n + DefaultRangeBlockSize - 1) / DefaultRangeBlockSize)
+			remoteSegs = append(remoteSegs, RemoteSegmentMeta{
+				Path:   re.segPath,
+				URL:    "./release/segments/" + re.segPath,
+				Size:   n,
+				Blocks: blocks,
+				SHA256: segSHA,
+			})
+		}
+	}
+
 	outManifest := *manifest
 	outManifest.PackFile = DefaultPackFileName
-	outManifest.PackBytes = st.Size()
+	outManifest.PackBytes = packSize
 	outManifest.PackSHA256 = packSHA
+	if metaSHA != "" {
+		outManifest.MetaFile = DefaultMetaFileName
+		outManifest.MetaBytes = metaSize
+		outManifest.MetaSHA256 = metaSHA
+	}
+	outManifest.BlockSize = DefaultRangeBlockSize
+	outManifest.RemoteSegments = remoteSegs
 	outManifest.IndexDBBytes = indexDBBytes
 
 	manifestJSON, err := json.MarshalIndent(&outManifest, "", "  ")
@@ -175,8 +282,16 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 	}
 
 	mSum := sha256.Sum256(manifestJSON)
-	sumsContent := fmt.Sprintf("%s  %s\n%s  manifest.json\n", packSHA, DefaultPackFileName, hex.EncodeToString(mSum[:]))
-	if err := os.WriteFile(filepath.Join(outDir, "SHA256SUMS"), []byte(sumsContent), 0o644); err != nil {
+	var sums strings.Builder
+	fmt.Fprintf(&sums, "%s  %s\n", packSHA, DefaultPackFileName)
+	if metaSHA != "" {
+		fmt.Fprintf(&sums, "%s  %s\n", metaSHA, DefaultMetaFileName)
+	}
+	fmt.Fprintf(&sums, "%s  manifest.json\n", hex.EncodeToString(mSum[:]))
+	for _, seg := range remoteSegs {
+		fmt.Fprintf(&sums, "%s  segments/%s\n", seg.SHA256, seg.Path)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "SHA256SUMS"), []byte(sums.String()), 0o644); err != nil {
 		return nil, fmt.Errorf("write SHA256SUMS: %w", err)
 	}
 
