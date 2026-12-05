@@ -14,7 +14,7 @@ import (
 const (
 	SchemaVersion      = 1
 	DeclBlockSize      = 64
-	MaxTokensPerDecl   = 48
+	MaxTokensPerDecl   = 24
 	DefaultSearchLimit = 25
 	MaxSearchLimit     = 100
 )

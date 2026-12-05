@@ -51,6 +51,7 @@ func runBuild(args []string) error {
 	workDir := fs.String("work-dir", "", "optional scratch work directory for TreeDB (defaults to temp dir)")
 	commitSHA := fs.String("commit", "", "git commit SHA to stamp in manifest")
 	maxPackMB := fs.Int("max-pack-mb", searchdb.DefaultMaxPackMB, "maximum compressed pack size in MiB")
+	maxDeclsPerFile := fs.Int("max-decls-per-file", 0, "optional cap on declarations indexed per file (0 = unlimited; landmarks always kept)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -74,9 +75,10 @@ func runBuild(args []string) error {
 
 	start := time.Now()
 	manifest, err := searchdb.BuildIndex(searchdb.BuildOptions{
-		RepoDir:   *repoDir,
-		WorkDir:   scratch,
-		CommitSHA: *commitSHA,
+		RepoDir:         *repoDir,
+		WorkDir:         scratch,
+		CommitSHA:       *commitSHA,
+		MaxDeclsPerFile: *maxDeclsPerFile,
 	})
 	if err != nil {
 		return err
