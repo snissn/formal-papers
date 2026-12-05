@@ -108,7 +108,7 @@ jobs:
             --work-dir "${RUNNER_TEMP}/treedb-work" \
             --commit "${GITHUB_SHA}" \
             --max-pack-mb 95 \
-            --max-decls-per-file 10
+            --max-decls-per-file 7
           rm -rf "${RUNNER_TEMP}/treedb-work"
           "${RUNNER_TEMP}/bin/treedb-index" verify \
             --pack "${RUNNER_TEMP}/release/formal-papers-treedb.tar.gz" \
