@@ -1786,5 +1786,13 @@
     updateClearButton();
   }
 
+  // Release OPFS Web Lock & sync handles immediately when navigating or refreshing.
+  window.addEventListener("pagehide", () => {
+    if (worker) {
+      try { worker.terminate(); } catch (_) {}
+      worker = null;
+    }
+  });
+
   hydrateAndBoot({ force: false });
 })();
