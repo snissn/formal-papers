@@ -29,7 +29,6 @@
     searchForm: $("search-form"),
     searchInput: $("search-input"),
     searchClear: $("search-clear"),
-    surpriseBtn: $("surprise-btn"),
     hydrationPanel: $("hydration-panel"),
     hydrationLabel: $("hydration-label"),
     hydrationMeta: $("hydration-meta"),
@@ -55,6 +54,7 @@
     resetFiltersBtn: $("reset-filters-btn"),
     sortSelect: $("sort-select"),
     toggleMega: $("toggle-mega"),
+    toggleCarriersRow: $("toggle-carriers-row"),
     toggleCarriers: $("toggle-carriers"),
     countMega: $("count-mega"),
     countCarriers: $("count-carriers"),
@@ -371,25 +371,141 @@
     return span;
   }
 
+  function humanizeArea(name) {
+    const raw = String(name || "").trim();
+    if (!raw) return "";
+    return raw
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/_/g, " ");
+  }
+
+  function appendLeanIdent(container, text, query) {
+    const str = String(text || "");
+    container.textContent = "";
+    if (!str) return;
+    // Split on '.' and '_' keeping delimiters so we insert <wbr> right after each
+    // semantic separator — preventing mid-word breaks on long Lean 4 identifiers.
+    const segments = str.split(/([._])/g);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg) continue;
+      if (seg === "." || seg === "_") {
+        container.appendChild(document.createTextNode(seg));
+        container.appendChild(document.createElement("wbr"));
+      } else {
+        const tmp = document.createElement("span");
+        appendHighlightedText(tmp, seg, query);
+        while (tmp.firstChild) container.appendChild(tmp.firstChild);
+      }
+    }
+  }
+
+  const LATEX_SYMBOLS = {
+    "\\mathbb{R}": "\u211d", "\\mathbb{C}": "\u2102", "\\mathbb{Z}": "\u2124",
+    "\\mathbb{N}": "\u2115", "\\mathbb{Q}": "\u211a", "\\mathbb{F}": "\ud835\udd3d",
+    "\\mathbb{P}": "\u2119", "\\mathbb{E}": "\ud835\udd3c", "\\mathbb{H}": "\u210d",
+    "\\mathbb{A}": "\ud835\udd38", "\\mathbb{G}": "\ud835\udd3e", "\\mathbb{T}": "\ud835\udd4b",
+    "\\ne": "\u2260", "\\neq": "\u2260", "\\le": "\u2264", "\\leq": "\u2264",
+    "\\ge": "\u2265", "\\geq": "\u2265", "\\in": "\u2208", "\\notin": "\u2209",
+    "\\subset": "\u2282", "\\subseteq": "\u2286", "\\supset": "\u2283", "\\supseteq": "\u2287",
+    "\\cup": "\u222a", "\\cap": "\u2229", "\\emptyset": "\u2205", "\\varnothing": "\u2205",
+    "\\to": "\u2192", "\\rightarrow": "\u2192", "\\leftarrow": "\u2190", "\\mapsto": "\u21a6",
+    "\\iff": "\u21d4", "\\leftrightarrow": "\u2194", "\\implies": "\u21d2", "\\Rightarrow": "\u21d2",
+    "\\forall": "\u2200", "\\exists": "\u2203", "\\infty": "\u221e", "\\sum": "\u2211",
+    "\\prod": "\u220f", "\\int": "\u222b", "\\times": "\u00d7", "\\otimes": "\u2297",
+    "\\oplus": "\u2295", "\\circ": "\u2218", "\\cdot": "\u00b7", "\\cdots": "\u22ef",
+    "\\ldots": "\u2026", "\\dots": "\u2026", "\\pm": "\u00b1", "\\mp": "\u2213",
+    "\\approx": "\u2248", "\\equiv": "\u2261", "\\sim": "\u223c", "\\cong": "\u2245",
+    "\\simeq": "\u2243", "\\partial": "\u2202", "\\nabla": "\u2207", "\\sqrt": "\u221a",
+    "\\alpha": "\u03b1", "\\beta": "\u03b2", "\\gamma": "\u03b3", "\\delta": "\u03b4",
+    "\\epsilon": "\u03b5", "\\varepsilon": "\u03b5", "\\zeta": "\u03b6", "\\eta": "\u03b7",
+    "\\theta": "\u03b8", "\\iota": "\u03b9", "\\kappa": "\u03ba", "\\lambda": "\u03bb",
+    "\\mu": "\u03bc", "\\nu": "\u03bd", "\\xi": "\u03be", "\\pi": "\u03c0",
+    "\\rho": "\u03c1", "\\sigma": "\u03c3", "\\tau": "\u03c4", "\\phi": "\u03c6",
+    "\\varphi": "\u03c6", "\\chi": "\u03c7", "\\psi": "\u03c8", "\\omega": "\u03c9",
+    "\\Gamma": "\u0393", "\\Delta": "\u0394", "\\Theta": "\u0398", "\\Lambda": "\u039b",
+    "\\Xi": "\u039e", "\\Pi": "\u03a0", "\\Sigma": "\u03a3", "\\Phi": "\u03a6",
+    "\\Psi": "\u03a8", "\\Omega": "\u03a9", "\\ell": "\u2113", "\\hbar": "\u210f",
+    "\\langle": "\u27e8", "\\rangle": "\u27e9", "\\|": "\u2016", "\\{": "{", "\\}": "}",
+    "\\,": " ", "\\;": " ", "\\:": " ", "\\!": "", "\\quad": " ", "\\qquad": "  "
+  };
+
+  function renderInlineMath(container, expr) {
+    let s = String(expr || "").trim();
+    // Replace \frac{a}{b} -> (a)/(b)
+    s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1/$2");
+    // Unwrap \mathrm{...}, \operatorname{...}, \text{...}, \mathbf{...}, \mathcal{...}, \mathfrak{...}
+    s = s.replace(/\\(?:mathrm|operatorname|text|textbf|textit|mathsf|mathtt|mathbf|boldsymbol)\{([^{}]*)\}/g, "$1");
+    s = s.replace(/\\(?:mathcal|mathfrak|mathscr)\{([^{}]*)\}/g, "$1");
+    // Replace known LaTeX symbols (longest first for \mathbb{...})
+    s = s.replace(/\\mathbb\{([A-Za-z])\}|\\[A-Za-z]+|\\[{},;:!|]/g, tok => {
+      if (LATEX_SYMBOLS[tok] !== undefined) return LATEX_SYMBOLS[tok];
+      if (tok.startsWith("\\mathbb{") && tok.endsWith("}")) return tok.slice(8, -1);
+      if (tok === "\\left" || tok === "\\right" || tok === "\\big" || tok === "\\Big") return "";
+      return tok.slice(1);
+    });
+
+    const mathSpan = document.createElement("span");
+    mathSpan.className = "math-expr";
+    // Parse _{...}, ^{...}, _x, ^x into real <sub> / <sup>
+    const subSupRe = /([_^])(?:\{([^{}]+)\}|([A-Za-z0-9+\-\u221e]))/g;
+    let last = 0;
+    let m;
+    while ((m = subSupRe.exec(s)) !== null) {
+      if (m.index > last) {
+        mathSpan.appendChild(document.createTextNode(s.slice(last, m.index).replace(/[{}]/g, "")));
+      }
+      const tag = m[1] === "_" ? "sub" : "sup";
+      const el = document.createElement(tag);
+      el.textContent = (m[2] !== undefined ? m[2] : m[3]).replace(/[{}]/g, "");
+      mathSpan.appendChild(el);
+      last = subSupRe.lastIndex;
+    }
+    if (last < s.length) {
+      mathSpan.appendChild(document.createTextNode(s.slice(last).replace(/[{}]/g, "")));
+    }
+    container.appendChild(mathSpan);
+  }
+
   function appendFormattedDoc(container, text, query) {
     const str = String(text || "");
     container.textContent = "";
     if (!str) return;
-    const parts = str.split(/`([^`\n]+)`/g);
-    for (let i = 0; i < parts.length; i++) {
-      if (!parts[i]) continue;
-      if (i % 2 === 1) {
+    // Tokenize inline code (`...`), inline LaTeX ($...$ or \(...\)), bold (**...**), and italic (*...*).
+    const tokenRe = /`([^`\n]+)`|\$([^$\n]+)\$|\\\(([^\n]+?)\\\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g;
+    let last = 0;
+    let match;
+    while ((match = tokenRe.exec(str)) !== null) {
+      if (match.index > last) {
+        const plain = str.slice(last, match.index).replace(/\*+/g, "");
+        const span = document.createElement("span");
+        appendHighlightedText(span, plain, query);
+        while (span.firstChild) container.appendChild(span.firstChild);
+      }
+      if (match[1] !== undefined) {
         const code = document.createElement("code");
         code.className = "doc-code";
-        appendHighlightedText(code, parts[i], query);
+        appendHighlightedText(code, match[1], query);
         container.appendChild(code);
-      } else {
-        const span = document.createElement("span");
-        appendHighlightedText(span, parts[i], query);
-        while (span.firstChild) {
-          container.appendChild(span.firstChild);
-        }
+      } else if (match[2] !== undefined || match[3] !== undefined) {
+        renderInlineMath(container, match[2] !== undefined ? match[2] : match[3]);
+      } else if (match[4] !== undefined) {
+        const strong = document.createElement("strong");
+        appendHighlightedText(strong, match[4], query);
+        container.appendChild(strong);
+      } else if (match[5] !== undefined) {
+        const em = document.createElement("em");
+        appendHighlightedText(em, match[5], query);
+        container.appendChild(em);
       }
+      last = tokenRe.lastIndex;
+    }
+    if (last < str.length) {
+      const tail = str.slice(last).replace(/\*+/g, "");
+      const span = document.createElement("span");
+      appendHighlightedText(span, tail, query);
+      while (span.firstChild) container.appendChild(span.firstChild);
     }
   }
 
@@ -687,7 +803,6 @@
       renderManifestStats(mergedManifest);
       updateOpfsTriggerMeter();
       dom.searchInput.disabled = false;
-      dom.surpriseBtn.disabled = false;
       dom.resyncBtn.disabled = false;
       const modeLabel = state.cacheMode === "lazy-range"
         ? (state.cached ? "Index Cached" : "Index Ready")
@@ -846,7 +961,11 @@
 
     const facets = state.facets || {};
     dom.countMega.textContent = formatInt(facets.megatheorems ?? state.manifest?.megatheorem_count ?? 0);
-    dom.countCarriers.textContent = formatInt(facets.carriers ?? 0);
+    const carriersCount = facets.carriers ?? 0;
+    dom.countCarriers.textContent = formatInt(carriersCount);
+    if (dom.toggleCarriersRow) {
+      dom.toggleCarriersRow.hidden = carriersCount === 0 && !state.carriersOnly;
+    }
 
     // Declaration kinds
     const kindItems = Array.isArray(facets.kinds) && facets.kinds.length > 0 ? facets.kinds : state.allKinds;
@@ -871,14 +990,17 @@
       dom.kindFacets.appendChild(btn);
     }
 
-    // Mathematical areas (show live counts from facets, preserving full list)
+    // Mathematical areas (disjunctive counts from backend; fall back to manifest counts on initial Atlas view)
+    const hasFacetAreas = Array.isArray(facets.areas);
     const facetAreaMap = new Map();
-    if (Array.isArray(facets.areas)) {
+    if (hasFacetAreas) {
       for (const a of facets.areas) facetAreaMap.set(a.name, a.count);
     }
     const baseAreas = state.allAreas.length > 0 ? state.allAreas : (facets.areas || []);
+    const hasNarrowFilter = Boolean(state.query || state.kind || state.megaOnly || state.carriersOnly);
     const mergedAreas = baseAreas
-      .map(a => ({ name: a.name, count: facetAreaMap.has(a.name) ? facetAreaMap.get(a.name) : 0 }))
+      .map(a => ({ name: a.name, count: hasFacetAreas ? (facetAreaMap.get(a.name) ?? 0) : (a.count ?? 0) }))
+      .filter(a => !hasNarrowFilter || a.count > 0 || a.name === state.area)
       .sort((a, b) => {
         if (a.name === state.area) return -1;
         if (b.name === state.area) return 1;
@@ -895,8 +1017,9 @@
 
       const nameSpan = document.createElement("span");
       nameSpan.className = "area-btn-name";
-      nameSpan.textContent = item.name;
-      nameSpan.title = item.name;
+      const displayArea = humanizeArea(item.name);
+      nameSpan.textContent = displayArea;
+      nameSpan.title = displayArea;
 
       const countSpan = document.createElement("span");
       countSpan.className = "facet-count tabular";
@@ -966,16 +1089,18 @@
     crumb.className = "card-breadcrumb";
     const items = [];
     if (hit.area) {
+      const displayArea = humanizeArea(hit.area);
       items.push({
-        label: hit.area,
-        title: `Open ${hit.area} Area Room`,
+        label: displayArea,
+        title: `Open ${displayArea} Area Room`,
         onClick: () => enterAreaRoom(hit.area, "", "papers")
       });
     }
     if (hit.subarea) {
+      const displaySub = humanizeArea(hit.subarea);
       items.push({
-        label: hit.subarea,
-        title: `Filter to ${hit.area || ""} / ${hit.subarea}`,
+        label: displaySub,
+        title: `Filter to ${humanizeArea(hit.area || "")} / ${displaySub}`,
         onClick: () => enterAreaRoom(hit.area || "", hit.subarea, "papers")
       });
     }
@@ -1035,16 +1160,20 @@
     const badges = document.createElement("div");
     badges.className = "card-badges";
     const kindKey = String(hit.kind || "decl").toLowerCase();
-    badges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
-    if (hit.mega) {
+    if (kindKey === "megatheorem") {
       badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    } else {
+      badges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
+      if (hit.mega) {
+        badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      }
     }
-    if (spotlight && hit.area) {
+    if (spotlight && hit.area && !hit.mega) {
       const areaBadge = document.createElement("button");
       areaBadge.type = "button";
       areaBadge.className = "badge badge--clickable";
-      areaBadge.textContent = hit.area;
-      areaBadge.title = `Explore ${hit.area}`;
+      areaBadge.textContent = humanizeArea(hit.area);
+      areaBadge.title = `Explore ${humanizeArea(hit.area)}`;
       areaBadge.addEventListener("click", e => {
         e.stopPropagation();
         enterAreaRoom(hit.area, "", "papers");
@@ -1062,7 +1191,7 @@
 
     const nameEl = document.createElement("h3");
     nameEl.className = "card-name";
-    appendHighlightedText(nameEl, hit.name || hit.short || "", spotlight ? "" : state.query);
+    appendLeanIdent(nameEl, hit.name || hit.short || "", spotlight ? "" : state.query);
 
     const crumb = buildClickableBreadcrumb(hit);
     card.append(top, nameEl, crumb);
@@ -1070,12 +1199,13 @@
     if (Array.isArray(hit.refs) && hit.refs.length > 0) {
       const citeRow = document.createElement("div");
       citeRow.className = "card-citation-row";
-      const citeBtn = document.createElement("button");
-      citeBtn.type = "button";
+      const citeBtn = document.createElement("a");
+      citeBtn.href = "#";
       citeBtn.className = "card-citation-link";
       citeBtn.textContent = formatShortCitation(hit.refs[0], hit.refs.length);
       citeBtn.title = "Open Paper Dossier";
       citeBtn.addEventListener("click", e => {
+        e.preventDefault();
         e.stopPropagation();
         openPaperDossierFromRef(hit.refs[0]);
       });
@@ -1083,7 +1213,7 @@
       card.appendChild(citeRow);
     }
 
-    if (hit.sig && !spotlight) {
+    if (hit.sig) {
       const sigPre = document.createElement("pre");
       sigPre.className = "card-sig";
       renderLeanSignature(sigPre, hit.sig);
@@ -1974,8 +2104,12 @@
       const badges = document.createElement("div");
       badges.className = "card-badges";
       const kk = String(d.kind || "decl").toLowerCase();
-      badges.appendChild(makeBadge(d.kind || "decl", `badge--kind-${kk}`));
-      if (d.mega) badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      if (kk === "megatheorem") {
+        badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      } else {
+        badges.appendChild(makeBadge(d.kind || "decl", `badge--kind-${kk}`));
+        if (d.mega) badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      }
       const loc = document.createElement("span");
       loc.className = "card-location tabular";
       loc.textContent = d.line ? `L${d.line}` : "";
@@ -2046,8 +2180,12 @@
     // Header badges
     dom.drawerBadges.textContent = "";
     const kindKey = String(hit.kind || "decl").toLowerCase();
-    dom.drawerBadges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
-    if (hit.mega) dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    if (kindKey === "megatheorem") {
+      dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    } else {
+      dom.drawerBadges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
+      if (hit.mega) dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    }
     if (hit.area) {
       const areaBadge = document.createElement("button");
       areaBadge.type = "button";
@@ -2306,7 +2444,7 @@
       bg: read("--bg", "#f7f7ea"),
       bgSecondary: read("--bg-secondary", "#e8e8c2"),
       accent: read("--accent", "#2d9e2c"),
-      accentSecondary: read("--accent-secondary", "#3435b4"),
+      accentSecondary: read("--accent-secondary", "#227a22"),
       rule: read("--rule", "rgba(11, 11, 11, 0.16)"),
       ruleStrong: read("--rule-strong", "rgba(11, 11, 11, 0.35)")
     };
@@ -2956,13 +3094,11 @@
     else openOpfsInspector();
   });
 
-  dom.surpriseBtn.addEventListener("click", () => {
-    triggerRandomMega();
-  });
-
-  dom.drawerNextRandomBtn.addEventListener("click", () => {
-    triggerRandomMega();
-  });
+  if (dom.drawerNextRandomBtn) {
+    dom.drawerNextRandomBtn.addEventListener("click", () => {
+      triggerRandomMega();
+    });
+  }
 
   dom.drawerBackPaperBtn.addEventListener("click", () => {
     if (state.returnToPaper) {
@@ -3218,12 +3354,6 @@
     }
 
     if (state.opfsOpen) return;
-
-    if ((e.key === "r" || e.key === "R") && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
-      triggerRandomMega();
-      return;
-    }
 
     if (state.drawerOpen) return;
 
