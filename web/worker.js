@@ -1274,7 +1274,11 @@ self.onmessage = e => {
                     value = await callWasm(req);
                     break;
                 case "search":
-                case "module": {
+                case "module":
+                case "atlas":
+                case "areaDetail":
+                case "paper":
+                case "randomMega": {
                     if (!dbOpened) {
                         throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");
                     }

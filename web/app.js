@@ -20,14 +20,24 @@
     headerReleaseLink: $("header-release-link"),
     statusPill: $("status-pill"),
     resyncBtn: $("resync-btn"),
+    miniOpfsStrip: $("mini-opfs-strip"),
+    miniOpfsDot: $("mini-opfs-dot"),
+    miniPieceBar: $("mini-piece-bar"),
+    miniOpfsReadout: $("mini-opfs-readout"),
+    miniOpfsInspectBtn: $("mini-opfs-inspect-btn"),
     searchForm: $("search-form"),
     searchInput: $("search-input"),
     searchClear: $("search-clear"),
+    surpriseBtn: $("surprise-btn"),
     hydrationPanel: $("hydration-panel"),
     hydrationLabel: $("hydration-label"),
     hydrationMeta: $("hydration-meta"),
     hydrationBar: $("hydration-bar"),
     statTray: $("stat-tray"),
+    statBtnDecls: $("stat-btn-decls"),
+    statBtnFiles: $("stat-btn-files"),
+    statBtnAreas: $("stat-btn-areas"),
+    statBtnMegas: $("stat-btn-megas"),
     statDecls: $("stat-decls"),
     statFiles: $("stat-files"),
     statAreas: $("stat-areas"),
@@ -49,6 +59,22 @@
     countCarriers: $("count-carriers"),
     kindFacets: $("kind-facets"),
     areaFacets: $("area-facets"),
+    atlasView: $("atlas-view"),
+    atlasSpotlightSection: $("atlas-spotlight-section"),
+    atlasSpotlightGrid: $("atlas-spotlight-grid"),
+    atlasBrowseMegasBtn: $("atlas-browse-megas-btn"),
+    atlasAreasSection: $("atlas-areas-section"),
+    atlasAreasSummary: $("atlas-areas-summary"),
+    atlasAreasGrid: $("atlas-areas-grid"),
+    areaRoom: $("area-room"),
+    areaBreadcrumb: $("area-breadcrumb"),
+    areaTitle: $("area-title"),
+    areaDescription: $("area-description"),
+    areaKpis: $("area-kpis"),
+    areaSubtopicsStrip: $("area-subtopics-strip"),
+    areaRoomTabs: $("area-room-tabs"),
+    areaRoomBody: $("area-room-body"),
+    feedView: $("feed-view"),
     resultsCount: $("results-count"),
     resultsTiming: $("results-timing"),
     activeFilterPills: $("active-filter-pills"),
@@ -61,9 +87,14 @@
     drawerBackdrop: $("drawer-backdrop"),
     drawer: $("inspector-drawer"),
     drawerClose: $("drawer-close"),
+    drawerBackPaperBtn: $("drawer-back-paper-btn"),
     drawerBadges: $("drawer-badges"),
     drawerTitle: $("drawer-title"),
     drawerBreadcrumb: $("drawer-breadcrumb"),
+    drawerRandomBar: $("drawer-random-bar"),
+    drawerRandomMeta: $("drawer-random-meta"),
+    drawerNextRandomBtn: $("drawer-next-random-btn"),
+    drawerDeclBody: $("drawer-decl-body"),
     drawerImportCode: $("drawer-import-code"),
     drawerCopyImport: $("drawer-copy-import"),
     drawerGithubLink: $("drawer-github-link"),
@@ -77,6 +108,16 @@
     drawerSourceCode: $("drawer-source-code"),
     drawerSiblingsCount: $("drawer-siblings-count"),
     drawerSiblingsList: $("drawer-siblings-list"),
+    drawerPaperBody: $("drawer-paper-body"),
+    paperDossierKpis: $("paper-dossier-kpis"),
+    paperDossierExtLink: $("paper-dossier-ext-link"),
+    paperModulesSection: $("paper-modules-section"),
+    paperModulesCount: $("paper-modules-count"),
+    paperModulesList: $("paper-modules-list"),
+    paperSpineSection: $("paper-spine-section"),
+    paperSpineCount: $("paper-spine-count"),
+    paperSpineStatus: $("paper-spine-status"),
+    paperSpineList: $("paper-spine-list"),
     opfsInspectorBtn: $("opfs-inspector-btn"),
     opfsBtnLabel: $("opfs-btn-label"),
     opfsBackdrop: $("opfs-backdrop"),
@@ -117,8 +158,14 @@
     releaseInfo: null,
     allAreas: [],
     allKinds: [],
+    atlas: null,
+    atlasAreaMap: new Map(),
+    areaTab: "papers",
+    areaDetail: null,
+    forceFeed: false,
     query: "",
     area: "",
+    subarea: "",
     kind: "",
     megaOnly: false,
     carriersOnly: false,
@@ -128,8 +175,15 @@
     total: 0,
     facets: null,
     lastElapsedMs: null,
+    lastOpElapsedMs: null,
+    lastOpTele: null,
     selectedIndex: -1,
     activeDecl: null,
+    activePaper: null,
+    returnToPaper: null,
+    drawerMode: "decl",
+    randomMode: false,
+    lastRandomMeta: null,
     drawerOpen: false
   };
 
@@ -139,6 +193,8 @@
   let nextRpcId = 1;
   const pendingRpcs = new Map();
   let searchSeq = 0;
+  let areaSeq = 0;
+  let paperSeq = 0;
   let searchTimer = null;
   let inspectSeq = 0;
   let recentFadeTimer = null;
@@ -312,6 +368,111 @@
     span.className = `badge ${className || ""}`.trim();
     span.textContent = text;
     return span;
+  }
+
+  function appendFormattedDoc(container, text, query) {
+    const str = String(text || "");
+    container.textContent = "";
+    if (!str) return;
+    const parts = str.split(/`([^`\n]+)`/g);
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      if (i % 2 === 1) {
+        const code = document.createElement("code");
+        code.className = "doc-code";
+        appendHighlightedText(code, parts[i], query);
+        container.appendChild(code);
+      } else {
+        const span = document.createElement("span");
+        appendHighlightedText(span, parts[i], query);
+        while (span.firstChild) {
+          container.appendChild(span.firstChild);
+        }
+      }
+    }
+  }
+
+  const LEAN_KEYWORDS = new Set([
+    "forall", "fun", "let", "in", "if", "then", "else", "match", "with",
+    "where", "by", "have", "show", "theorem", "lemma", "def", "structure",
+    "class", "inductive", "abbrev", "instance", "noncomputable", "private",
+    "protected", "open", "namespace", "section", "variable", "universe", "do"
+  ]);
+  const LEAN_SYMBOLS = new Set(["\u2200", "\u2203", "\u03bb", "\u2192", "\u2194", "\u21a6", ":=", "->"]);
+  const LEAN_TYPES = new Set([
+    "Prop", "Type", "Sort", "Nat", "\u2115", "Int", "\u2124", "Rat", "\u211a",
+    "Real", "\u211d", "Complex", "\u2102", "Bool", "String", "Char", "List",
+    "Array", "Set", "Finset", "Fintype", "Fin", "Option", "Sum", "Prod",
+    "Matrix", "Measure", "ENNReal", "NNReal", "Module", "Ring", "CommRing",
+    "Field", "Group", "AddCommGroup", "TopologicalSpace", "MeasurableSpace",
+    "NormedSpace", "MetricSpace", "LinearMap", "Equiv", "Order", "Filter"
+  ]);
+
+  function renderLeanSignature(container, sig) {
+    const str = String(sig || "");
+    container.textContent = "";
+    if (!str) return;
+    // Tokenize into words, Lean Unicode/multi-char operators, or other characters.
+    const re = /(:=|->|[\u2200\u2203\u03bb\u2192\u2194\u21a6\u2115\u2124\u211a\u211d\u2102]|[A-Za-z_][A-Za-z0-9_']*)/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = re.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        container.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+      }
+      const tok = match[0];
+      if (LEAN_KEYWORDS.has(tok) || LEAN_SYMBOLS.has(tok)) {
+        const sp = document.createElement("span");
+        sp.className = "lean-kw";
+        sp.textContent = tok;
+        container.appendChild(sp);
+      } else if (LEAN_TYPES.has(tok) || (/^[A-Z][A-Za-z0-9_']*$/.test(tok) && tok.length >= 2)) {
+        const sp = document.createElement("span");
+        sp.className = "lean-ty";
+        sp.textContent = tok;
+        container.appendChild(sp);
+      } else {
+        container.appendChild(document.createTextNode(tok));
+      }
+      lastIndex = re.lastIndex;
+    }
+    if (lastIndex < str.length) {
+      container.appendChild(document.createTextNode(str.slice(lastIndex)));
+    }
+  }
+
+  function getRefPaperId(ref) {
+    if (!ref || typeof ref !== "object") return "";
+    return String(ref.id || ref.paper_id || ref.paperId || ref.doi || ref.uri || ref.url || ref.title || "").trim();
+  }
+
+  function formatShortAuthors(authors) {
+    if (!authors) return "";
+    if (Array.isArray(authors)) {
+      const list = authors.map(a => String(a || "").trim()).filter(Boolean);
+      if (list.length === 0) return "";
+      if (list.length === 1) return list[0];
+      if (list.length === 2) return `${list[0]} & ${list[1]}`;
+      return `${list[0]} et al.`;
+    }
+    const str = String(authors).trim();
+    if (str.length <= 36) return str;
+    const parts = str.split(/,|;| and | & /i).map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 3) return `${parts[0]} et al.`;
+    return str.slice(0, 34).trimEnd() + "\u2026";
+  }
+
+  function formatShortCitation(ref, totalCount = 1) {
+    if (!ref || typeof ref !== "object") return "";
+    const auth = formatShortAuthors(ref.authors);
+    const yr = ref.year ? `(${ref.year})` : "";
+    const head = [auth, yr].filter(Boolean).join(" ");
+    let title = String(ref.title || ref.doi || ref.uri || "").trim();
+    if (title.length > 52) {
+      title = title.slice(0, 50).trimEnd() + "\u2026";
+    }
+    const base = head && title ? `${head} \u00b7 ${title}` : (title || head || "View cited paper");
+    return totalCount > 1 ? `${base} +${totalCount - 1}` : base;
   }
 
   // --- Status & Error UI ---
@@ -517,6 +678,7 @@
       }
       state.allAreas = Array.isArray(statsRes?.areas) ? statsRes.areas : [];
       state.allKinds = Array.isArray(statsRes?.kinds) ? statsRes.kinds : [];
+      state.total = mergedManifest.total_decls || 0;
       state.ready = true;
       dom.body.dataset.appState = "ready";
 
@@ -524,14 +686,27 @@
       renderManifestStats(mergedManifest);
       updateOpfsTriggerMeter();
       dom.searchInput.disabled = false;
+      dom.surpriseBtn.disabled = false;
       dom.resyncBtn.disabled = false;
       const modeLabel = state.cacheMode === "lazy-range"
         ? (state.cached ? "Index Cached" : "Index Ready")
         : (state.cached ? "OPFS Cached" : "OPFS Synced");
       setStatus(`${modeLabel} \u00b7 ${formatMs(bootMs)}`, "ready");
+      recordOpTelemetry(bootMs, null);
 
+      await loadAtlas();
+      renderFacets();
       syncDebugState();
-      await runSearch({ resetOffset: true });
+
+      if (state.query || state.kind || state.megaOnly || state.carriersOnly || state.forceFeed) {
+        updateWorkspaceView();
+        await runSearch({ resetOffset: true });
+      } else if (state.area) {
+        await enterAreaRoom(state.area, state.subarea, state.areaTab || "papers", { skipUrlSync: true });
+      } else {
+        updateWorkspaceView();
+        renderAtlasView();
+      }
       // Non-blocking best-effort enrichment
       enrichFromGitHubReleaseBestEffort();
     } catch (err) {
@@ -545,7 +720,33 @@
   // --- Search & Facets ---
 
   function hasActiveFilters() {
-    return Boolean(state.area || state.kind || state.megaOnly || state.carriersOnly || state.sort !== "relevance");
+    return Boolean(state.area || state.subarea || state.kind || state.megaOnly || state.carriersOnly || state.sort !== "relevance");
+  }
+
+  function isAtlasLandingMode() {
+    return !state.query && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.forceFeed;
+  }
+
+  function isAreaRoomMode() {
+    return Boolean(state.area) && !state.query && !state.kind && !state.megaOnly && !state.carriersOnly;
+  }
+
+  function updateWorkspaceView() {
+    if (isAtlasLandingMode()) {
+      dom.atlasView.hidden = false;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+    } else if (isAreaRoomMode()) {
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = false;
+      const showDecls = state.areaTab === "decls";
+      dom.areaRoomBody.hidden = showDecls;
+      dom.feedView.hidden = !showDecls;
+    } else {
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = false;
+    }
   }
 
   function updateClearButton() {
@@ -557,6 +758,10 @@
       const url = new URL(window.location.href);
       if (state.query) url.searchParams.set("q", state.query);
       else url.searchParams.delete("q");
+      if (state.area) url.searchParams.set("area", state.area);
+      else url.searchParams.delete("area");
+      if (state.subarea) url.searchParams.set("subarea", state.subarea);
+      else url.searchParams.delete("subarea");
       window.history.replaceState(null, "", url.toString());
     } catch (_) {
       // Ignore history errors in restricted origins.
@@ -565,6 +770,19 @@
 
   async function runSearch({ resetOffset = true } = {}) {
     if (!state.ready) return;
+    updateWorkspaceView();
+    if (isAtlasLandingMode()) {
+      renderFacets();
+      renderActivePills();
+      renderAtlasView();
+      return;
+    }
+    if (isAreaRoomMode() && state.areaTab !== "decls") {
+      await loadAreaDetail();
+      renderFacets();
+      renderActivePills();
+      return;
+    }
     if (resetOffset) {
       state.offset = 0;
       state.selectedIndex = -1;
@@ -577,6 +795,7 @@
         op: "search",
         q: state.query,
         area: state.area,
+        subarea: state.subarea,
         kind: state.kind,
         megaOnly: state.megaOnly,
         carriersOnly: state.carriersOnly,
@@ -598,6 +817,7 @@
         `${state.cached ? "OPFS Cached" : "OPFS Ready"} \u00b7 ${formatMs(elapsedMs)}`,
         "ready"
       );
+      recordOpTelemetry(elapsedMs, state.lastRangeTelemetry);
 
       renderFacets();
       renderActivePills();
@@ -683,8 +903,19 @@
 
       btn.append(nameSpan, countSpan);
       btn.addEventListener("click", () => {
-        state.area = state.area === item.name ? "" : item.name;
-        runSearch({ resetOffset: true });
+        if (state.area === item.name) {
+          state.area = "";
+          state.subarea = "";
+          syncUrlQuery();
+          runSearch({ resetOffset: true });
+        } else if (!state.query && !state.kind && !state.megaOnly && !state.carriersOnly) {
+          enterAreaRoom(item.name, "", "papers");
+        } else {
+          state.area = item.name;
+          state.subarea = "";
+          syncUrlQuery();
+          runSearch({ resetOffset: true });
+        }
       });
       dom.areaFacets.appendChild(btn);
     }
@@ -693,7 +924,25 @@
   function renderActivePills() {
     dom.activeFilterPills.textContent = "";
     const pills = [];
-    if (state.area) pills.push({ label: `Area: ${state.area}`, clear: () => { state.area = ""; } });
+    if (state.area) {
+      pills.push({
+        label: `Area: ${state.area}`,
+        clear: () => {
+          state.area = "";
+          state.subarea = "";
+          syncUrlQuery();
+        }
+      });
+    }
+    if (state.subarea) {
+      pills.push({
+        label: `Subtopic: ${state.subarea}`,
+        clear: () => {
+          state.subarea = "";
+          syncUrlQuery();
+        }
+      });
+    }
     if (state.kind) pills.push({ label: `Kind: ${state.kind}`, clear: () => { state.kind = ""; } });
     if (state.megaOnly) pills.push({ label: "Megatheorems", clear: () => { state.megaOnly = false; } });
     if (state.carriersOnly) pills.push({ label: "Carriers", clear: () => { state.carriersOnly = false; } });
@@ -711,13 +960,73 @@
     }
   }
 
-  function buildResultCard(hit, index) {
+  function buildClickableBreadcrumb(hit) {
+    const crumb = document.createElement("div");
+    crumb.className = "card-breadcrumb";
+    const items = [];
+    if (hit.area) {
+      items.push({
+        label: hit.area,
+        title: `Open ${hit.area} Area Room`,
+        onClick: () => enterAreaRoom(hit.area, "", "papers")
+      });
+    }
+    if (hit.subarea) {
+      items.push({
+        label: hit.subarea,
+        title: `Filter to ${hit.area || ""} / ${hit.subarea}`,
+        onClick: () => enterAreaRoom(hit.area || "", hit.subarea, "papers")
+      });
+    }
+    if (hit.module) {
+      items.push({
+        label: hit.module,
+        title: `Search declarations in ${hit.module}`,
+        onClick: () => {
+          state.query = hit.module;
+          state.area = "";
+          state.subarea = "";
+          state.forceFeed = true;
+          dom.searchInput.value = hit.module;
+          updateClearButton();
+          syncUrlQuery();
+          runSearch({ resetOffset: true });
+        }
+      });
+    }
+    items.forEach((it, idx) => {
+      if (idx > 0) {
+        const dot = document.createElement("span");
+        dot.className = "crumb-dot";
+        dot.setAttribute("aria-hidden", "true");
+        dot.textContent = "\u00b7";
+        crumb.appendChild(dot);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-chip";
+      btn.textContent = it.label;
+      btn.title = it.title;
+      btn.addEventListener("click", e => {
+        e.stopPropagation();
+        it.onClick();
+      });
+      crumb.appendChild(btn);
+    });
+    return crumb;
+  }
+
+  function buildResultCard(hit, index, { selectable = true, spotlight = false } = {}) {
     const card = document.createElement("article");
-    card.className = "result-card" + (index === state.selectedIndex ? " is-selected" : "");
-    card.setAttribute("role", "option");
-    card.setAttribute("aria-selected", String(index === state.selectedIndex));
+    card.className = "result-card"
+      + (spotlight ? " result-card--spotlight" : "")
+      + (selectable && index === state.selectedIndex ? " is-selected" : "");
+    if (selectable) {
+      card.setAttribute("role", "option");
+      card.setAttribute("aria-selected", String(index === state.selectedIndex));
+      card.dataset.index = String(index);
+    }
     card.tabIndex = 0;
-    card.dataset.index = String(index);
 
     const top = document.createElement("div");
     top.className = "card-top";
@@ -729,9 +1038,17 @@
     if (hit.mega) {
       badges.appendChild(makeBadge("megatheorem", "badge--mega"));
     }
-    if (Array.isArray(hit.refs) && hit.refs.length > 0) {
-      const n = hit.refs.length;
-      badges.appendChild(makeBadge(`${n} citation${n === 1 ? "" : "s"}`, "badge--refs"));
+    if (spotlight && hit.area) {
+      const areaBadge = document.createElement("button");
+      areaBadge.type = "button";
+      areaBadge.className = "badge badge--clickable";
+      areaBadge.textContent = hit.area;
+      areaBadge.title = `Explore ${hit.area}`;
+      areaBadge.addEventListener("click", e => {
+        e.stopPropagation();
+        enterAreaRoom(hit.area, "", "papers");
+      });
+      badges.appendChild(areaBadge);
     }
     top.appendChild(badges);
 
@@ -744,37 +1061,49 @@
 
     const nameEl = document.createElement("h3");
     nameEl.className = "card-name";
-    appendHighlightedText(nameEl, hit.name || hit.short || "", state.query);
+    appendHighlightedText(nameEl, hit.name || hit.short || "", spotlight ? "" : state.query);
 
-    const crumb = document.createElement("p");
-    crumb.className = "card-breadcrumb";
-    const crumbParts = [hit.area, hit.subarea, hit.module].filter(Boolean);
-    crumb.textContent = crumbParts.join(" \u00b7 ");
-
+    const crumb = buildClickableBreadcrumb(hit);
     card.append(top, nameEl, crumb);
 
-    if (hit.sig) {
+    if (Array.isArray(hit.refs) && hit.refs.length > 0) {
+      const citeRow = document.createElement("div");
+      citeRow.className = "card-citation-row";
+      const citeBtn = document.createElement("button");
+      citeBtn.type = "button";
+      citeBtn.className = "card-citation-link";
+      citeBtn.textContent = formatShortCitation(hit.refs[0], hit.refs.length);
+      citeBtn.title = "Open Paper Dossier";
+      citeBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        openPaperDossierFromRef(hit.refs[0]);
+      });
+      citeRow.appendChild(citeBtn);
+      card.appendChild(citeRow);
+    }
+
+    if (hit.sig && !spotlight) {
       const sigPre = document.createElement("pre");
       sigPre.className = "card-sig";
-      sigPre.textContent = hit.sig;
+      renderLeanSignature(sigPre, hit.sig);
       card.appendChild(sigPre);
     }
 
     if (hit.doc) {
       const docP = document.createElement("p");
       docP.className = "card-doc";
-      appendHighlightedText(docP, hit.doc, state.query);
+      appendFormattedDoc(docP, hit.doc, spotlight ? "" : state.query);
       card.appendChild(docP);
     }
 
     card.addEventListener("click", () => {
-      setSelectedIndex(index, false);
+      if (selectable) setSelectedIndex(index, false);
       openInspector(hit);
     });
     card.addEventListener("keydown", e => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        setSelectedIndex(index, false);
+        if (selectable) setSelectedIndex(index, false);
         openInspector(hit);
       }
     });
@@ -857,29 +1186,906 @@
     }
   }
 
-  // --- Interactive Detail Inspector Drawer ---
+  // --- Atlas of PaperLib & Area Room ---
 
-  function openInspector(hit) {
-    if (!hit) return;
-    const seq = ++inspectSeq;
-    state.activeDecl = hit;
+  async function loadAtlas() {
+    if (!state.ready) return;
+    const t0 = performance.now();
+    try {
+      const res = await rpc({ op: "atlas" });
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      if (res?.rangeTelemetry) {
+        recordOpTelemetry(elapsedMs, res.rangeTelemetry);
+      }
+      const areas = Array.isArray(res?.areas) ? res.areas : [];
+      let featured = Array.isArray(res?.featured) ? res.featured : [];
+      if (featured.length === 0) {
+        // Fallback spotlight if fixture has no curated featured list
+        const fb = await rpc({ op: "search", megaOnly: true, limit: 6, offset: 0 }).catch(() => null);
+        if (fb && Array.isArray(fb.hits) && fb.hits.length > 0) {
+          featured = fb.hits;
+        } else {
+          const fb2 = await rpc({ op: "search", limit: 6, offset: 0 }).catch(() => null);
+          if (fb2 && Array.isArray(fb2.hits)) featured = fb2.hits;
+        }
+      }
+      state.atlas = { areas, featured };
+    } catch (_) {
+      // Graceful fallback for older WASM builds without the atlas op
+      const fallbackAreas = state.allAreas.map(a => ({
+        name: a.name,
+        description: "",
+        decls: a.count || 0,
+        files: 0,
+        megatheorems: 0,
+        papers: 0,
+        subareas: []
+      }));
+      let featured = [];
+      const fb = await rpc({ op: "search", megaOnly: true, limit: 6, offset: 0 }).catch(() => null);
+      if (fb && Array.isArray(fb.hits) && fb.hits.length > 0) {
+        featured = fb.hits;
+      } else {
+        const fb2 = await rpc({ op: "search", limit: 6, offset: 0 }).catch(() => null);
+        if (fb2 && Array.isArray(fb2.hits)) featured = fb2.hits;
+      }
+      state.atlas = { areas: fallbackAreas, featured };
+    }
+
+    state.atlasAreaMap.clear();
+    for (const a of (state.atlas?.areas || [])) {
+      state.atlasAreaMap.set(a.name, a);
+    }
+  }
+
+  function renderAtlasView() {
+    const atlas = state.atlas;
+    if (!atlas) return;
+
+    // 1. Spotlight Megatheorems Shelf
+    const featured = Array.isArray(atlas.featured) ? atlas.featured.slice(0, 6) : [];
+    dom.atlasSpotlightGrid.textContent = "";
+    if (featured.length > 0) {
+      dom.atlasSpotlightSection.hidden = false;
+      const frag = document.createDocumentFragment();
+      featured.forEach((decl, i) => {
+        frag.appendChild(buildResultCard(decl, i, { selectable: false, spotlight: true }));
+      });
+      dom.atlasSpotlightGrid.appendChild(frag);
+    } else {
+      dom.atlasSpotlightSection.hidden = true;
+    }
+
+    // 2. 30 Mathematical Areas Atlas Grid
+    const areas = Array.isArray(atlas.areas) ? atlas.areas : [];
+    const totalPapers = areas.reduce((s, a) => s + (Number(a.papers) || 0), 0);
+    const totalMegas = areas.reduce((s, a) => s + (Number(a.megatheorems) || 0), 0);
+    const summaryParts = [`${formatInt(areas.length)} areas`];
+    if (totalPapers > 0) summaryParts.push(`${formatInt(totalPapers)} papers`);
+    if (totalMegas > 0) summaryParts.push(`${formatInt(totalMegas)} megatheorems`);
+    dom.atlasAreasSummary.textContent = summaryParts.join(" \u00b7 ");
+
+    dom.atlasAreasGrid.textContent = "";
+    const gridFrag = document.createDocumentFragment();
+    for (const area of areas) {
+      const card = document.createElement("article");
+      card.className = "atlas-area-card";
+      card.tabIndex = 0;
+
+      const head = document.createElement("div");
+      head.className = "atlas-area-head";
+      const title = document.createElement("h3");
+      title.className = "atlas-area-title";
+      title.textContent = area.name;
+      const arrow = document.createElement("span");
+      arrow.className = "atlas-area-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "\u2192";
+      head.append(title, arrow);
+      card.appendChild(head);
+
+      if (area.description) {
+        const desc = document.createElement("p");
+        desc.className = "atlas-area-desc";
+        desc.textContent = area.description;
+        card.appendChild(desc);
+      }
+
+      const kpis = document.createElement("div");
+      kpis.className = "atlas-area-kpis tabular";
+      const kpiItems = [];
+      if (area.papers > 0) kpiItems.push(`${formatInt(area.papers)} ${area.papers === 1 ? "paper" : "papers"}`);
+      if (area.megatheorems > 0) kpiItems.push(`${formatInt(area.megatheorems)} megas`);
+      if (area.decls > 0) kpiItems.push(`${formatInt(area.decls)} decls`);
+      kpis.textContent = kpiItems.join(" \u00b7 ");
+      card.appendChild(kpis);
+
+      const subareas = Array.isArray(area.subareas) ? area.subareas.slice(0, 3) : [];
+      if (subareas.length > 0) {
+        const pillsWrap = document.createElement("div");
+        pillsWrap.className = "atlas-subtopic-pills";
+        for (const sub of subareas) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "subtopic-pill";
+          pill.textContent = sub.name;
+          pill.title = `Explore ${area.name} / ${sub.name}`;
+          pill.addEventListener("click", e => {
+            e.stopPropagation();
+            enterAreaRoom(area.name, sub.name, "papers");
+          });
+          pillsWrap.appendChild(pill);
+        }
+        card.appendChild(pillsWrap);
+      }
+
+      card.addEventListener("click", () => enterAreaRoom(area.name, "", "papers"));
+      card.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          enterAreaRoom(area.name, "", "papers");
+        }
+      });
+      gridFrag.appendChild(card);
+    }
+    dom.atlasAreasGrid.appendChild(gridFrag);
+  }
+
+  async function enterAreaRoom(areaName, subareaName = "", tab = "papers", { skipUrlSync = false } = {}) {
+    state.query = "";
+    state.kind = "";
+    state.megaOnly = false;
+    state.carriersOnly = false;
+    state.forceFeed = false;
+    state.area = areaName || "";
+    state.subarea = subareaName || "";
+    state.areaTab = tab || "papers";
+    dom.searchInput.value = "";
+    updateClearButton();
+    if (!skipUrlSync) syncUrlQuery();
+    updateWorkspaceView();
+    renderFacets();
+    renderActivePills();
+
+    if (!state.area) {
+      renderAtlasView();
+      return;
+    }
+
+    await loadAreaDetail();
+    if (state.areaTab === "decls") {
+      await runSearch({ resetOffset: true });
+    }
+  }
+
+  async function loadAreaDetail() {
+    if (!state.ready || !state.area) return;
+    const seq = ++areaSeq;
+    const t0 = performance.now();
+    renderAreaDossierHeader();
+    dom.areaRoomBody.textContent = "";
+    const loadingDiv = document.createElement("div");
+    loadingDiv.className = "source-status";
+    loadingDiv.textContent = `Loading ${state.area}${state.subarea ? ` / ${state.subarea}` : ""}\u2026`;
+    dom.areaRoomBody.appendChild(loadingDiv);
+
+    try {
+      const res = await rpc({
+        op: "areaDetail",
+        area: state.area,
+        subarea: state.subarea || ""
+      });
+      if (seq !== areaSeq) return;
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      state.areaDetail = res || { papers: [], landmarks: [] };
+      setStatus(`${state.cached ? "OPFS Cached" : "OPFS Ready"} \u00b7 ${formatMs(elapsedMs)}`, "ready");
+      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+      renderAreaDossierHeader();
+      renderAreaRoomBody();
+    } catch (_) {
+      if (seq !== areaSeq) return;
+      // Fallback for older WASM builds without areaDetail
+      const megaRes = await rpc({
+        op: "search",
+        area: state.area,
+        subarea: state.subarea || "",
+        megaOnly: true,
+        limit: 25,
+        offset: 0
+      }).catch(() => ({ hits: [] }));
+      state.areaDetail = {
+        area: state.atlasAreaMap.get(state.area) || { name: state.area },
+        papers: [],
+        landmarks: Array.isArray(megaRes?.hits) ? megaRes.hits : []
+      };
+      renderAreaDossierHeader();
+      renderAreaRoomBody();
+    }
+  }
+
+  function renderAreaDossierHeader() {
+    const areaMeta = state.areaDetail?.area || state.atlasAreaMap.get(state.area) || { name: state.area };
+    const subareas = Array.isArray(areaMeta.subareas)
+      ? areaMeta.subareas
+      : (state.atlasAreaMap.get(state.area)?.subareas || []);
+
+    // Interactive Breadcrumb
+    dom.areaBreadcrumb.textContent = "";
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "crumb-link";
+    backBtn.textContent = "\u2190 All Areas";
+    backBtn.addEventListener("click", () => {
+      state.area = "";
+      state.subarea = "";
+      state.forceFeed = false;
+      syncUrlQuery();
+      updateWorkspaceView();
+      renderFacets();
+      renderActivePills();
+      renderAtlasView();
+    });
+    dom.areaBreadcrumb.appendChild(backBtn);
+
+    const sep1 = document.createElement("span");
+    sep1.className = "crumb-sep";
+    sep1.textContent = "/";
+    dom.areaBreadcrumb.appendChild(sep1);
+
+    if (state.subarea) {
+      const areaBtn = document.createElement("button");
+      areaBtn.type = "button";
+      areaBtn.className = "crumb-link";
+      areaBtn.textContent = state.area;
+      areaBtn.addEventListener("click", () => enterAreaRoom(state.area, "", state.areaTab));
+      dom.areaBreadcrumb.appendChild(areaBtn);
+
+      const sep2 = document.createElement("span");
+      sep2.className = "crumb-sep";
+      sep2.textContent = "/";
+      dom.areaBreadcrumb.appendChild(sep2);
+
+      const subSpan = document.createElement("span");
+      subSpan.className = "crumb-current";
+      subSpan.textContent = state.subarea;
+      dom.areaBreadcrumb.appendChild(subSpan);
+    } else {
+      const areaSpan = document.createElement("span");
+      areaSpan.className = "crumb-current";
+      areaSpan.textContent = state.area;
+      dom.areaBreadcrumb.appendChild(areaSpan);
+    }
+
+    dom.areaTitle.textContent = state.subarea ? `${state.area} \u2014 ${state.subarea}` : state.area;
+    dom.areaDescription.textContent = areaMeta.description || state.atlasAreaMap.get(state.area)?.description || "";
+    dom.areaDescription.hidden = !dom.areaDescription.textContent;
+
+    // KPI pills
+    const activeSubMeta = state.subarea ? subareas.find(s => s.name === state.subarea) : null;
+    const papersCount = state.areaDetail?.papers
+      ? state.areaDetail.papers.length
+      : (activeSubMeta?.papers ?? areaMeta.papers ?? 0);
+    const megasCount = activeSubMeta?.megatheorems ?? areaMeta.megatheorems ?? (state.areaDetail?.landmarks?.length || 0);
+    const declsCount = activeSubMeta?.decls ?? areaMeta.decls ?? 0;
+
+    dom.areaKpis.textContent = "";
+    const kpiList = [
+      `${formatInt(papersCount)} ${papersCount === 1 ? "paper" : "papers"}`,
+      `${formatInt(megasCount)} megatheorems`,
+      `${formatInt(subareas.length)} subtopics`,
+      `${formatInt(declsCount)} declarations`
+    ];
+    for (const text of kpiList) {
+      const pill = document.createElement("span");
+      pill.className = "kpi-pill";
+      pill.textContent = text;
+      dom.areaKpis.appendChild(pill);
+    }
+
+    // Clickable L2 Subtopic Hub Strip
+    dom.areaSubtopicsStrip.textContent = "";
+    if (subareas.length > 0) {
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "subtopic-pill" + (!state.subarea ? " is-active" : "");
+      allBtn.textContent = "All subtopics";
+      allBtn.addEventListener("click", () => {
+        if (!state.subarea) return;
+        enterAreaRoom(state.area, "", state.areaTab);
+      });
+      dom.areaSubtopicsStrip.appendChild(allBtn);
+
+      for (const sub of subareas) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "subtopic-pill" + (state.subarea === sub.name ? " is-active" : "");
+        const nm = document.createElement("span");
+        nm.textContent = sub.name;
+        const ct = document.createElement("span");
+        ct.className = "subtopic-pill-count tabular";
+        ct.textContent = `(${formatInt(sub.decls || 0)})`;
+        btn.append(nm, ct);
+        btn.addEventListener("click", () => {
+          const nextSub = state.subarea === sub.name ? "" : sub.name;
+          enterAreaRoom(state.area, nextSub, state.areaTab);
+        });
+        dom.areaSubtopicsStrip.appendChild(btn);
+      }
+    }
+
+    // 4-Tab Room Switcher
+    const tabs = [
+      { id: "papers", label: "Papers & Literature", count: papersCount },
+      { id: "landmarks", label: "Landmarks (Megatheorems)", count: state.areaDetail?.landmarks?.length ?? megasCount },
+      { id: "subtopics", label: "Subtopics (L2 Hubs)", count: subareas.length },
+      { id: "decls", label: "All Declarations", count: declsCount }
+    ];
+    dom.areaRoomTabs.textContent = "";
+    for (const t of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      btn.className = "room-tab" + (state.areaTab === t.id ? " is-active" : "");
+      btn.setAttribute("aria-selected", String(state.areaTab === t.id));
+      const lbl = document.createElement("span");
+      lbl.textContent = t.label;
+      const cnt = document.createElement("span");
+      cnt.className = "room-tab-count tabular";
+      cnt.textContent = formatInt(t.count);
+      btn.append(lbl, cnt);
+      btn.addEventListener("click", () => {
+        if (state.areaTab === t.id) return;
+        state.areaTab = t.id;
+        updateWorkspaceView();
+        renderAreaDossierHeader();
+        if (t.id === "decls") {
+          runSearch({ resetOffset: true });
+        } else {
+          renderAreaRoomBody();
+        }
+      });
+      dom.areaRoomTabs.appendChild(btn);
+    }
+  }
+
+  function renderAreaRoomBody() {
+    if (state.areaTab === "decls") {
+      dom.areaRoomBody.hidden = true;
+      return;
+    }
+    dom.areaRoomBody.hidden = false;
+    dom.areaRoomBody.textContent = "";
+
+    const detail = state.areaDetail || { papers: [], landmarks: [] };
+
+    if (state.areaTab === "papers") {
+      const papers = Array.isArray(detail.papers) ? detail.papers : [];
+      if (papers.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "tactile-card empty-state";
+        const h3 = document.createElement("h3");
+        h3.textContent = "No indexed papers in this view";
+        const p = document.createElement("p");
+        p.textContent = "Explore the formalized declarations or landmarks in this area instead.";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tactile-btn tactile-btn--primary tactile-btn--sm";
+        btn.textContent = "View All Declarations";
+        btn.addEventListener("click", () => {
+          state.areaTab = "decls";
+          updateWorkspaceView();
+          renderAreaDossierHeader();
+          runSearch({ resetOffset: true });
+        });
+        empty.append(h3, p, btn);
+        dom.areaRoomBody.appendChild(empty);
+        return;
+      }
+
+      const list = document.createElement("div");
+      list.className = "paper-list";
+      for (const paper of papers) {
+        const card = document.createElement("article");
+        card.className = "paper-card";
+        card.tabIndex = 0;
+
+        const title = document.createElement("h3");
+        title.className = "paper-card-title";
+        title.textContent = paper.title || paper.doi || paper.id || "Formalized Paper";
+
+        const meta = document.createElement("p");
+        meta.className = "paper-card-meta";
+        const metaText = [formatShortAuthors(paper.authors), paper.year ? String(paper.year) : ""].filter(Boolean).join(" \u00b7 ");
+        if (metaText) meta.appendChild(document.createTextNode(metaText));
+        const extUrl = normalizeRefUrl(paper);
+        if (extUrl) {
+          if (metaText) meta.appendChild(document.createTextNode(" \u00b7 "));
+          const a = document.createElement("a");
+          a.className = "link-action";
+          a.href = extUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = paper.doi || "Original Paper \u2197";
+          a.addEventListener("click", e => e.stopPropagation());
+          meta.appendChild(a);
+        }
+
+        card.append(title, meta);
+
+        const subs = Array.isArray(paper.subareas) ? paper.subareas : [];
+        if (subs.length > 0) {
+          const subRow = document.createElement("div");
+          subRow.className = "atlas-subtopic-pills";
+          for (const sub of subs.slice(0, 5)) {
+            const pill = document.createElement("button");
+            pill.type = "button";
+            pill.className = "subtopic-pill" + (state.subarea === sub ? " is-active" : "");
+            pill.textContent = sub;
+            pill.addEventListener("click", e => {
+              e.stopPropagation();
+              enterAreaRoom(state.area, sub, "papers");
+            });
+            subRow.appendChild(pill);
+          }
+          card.appendChild(subRow);
+        }
+
+        const footer = document.createElement("div");
+        footer.className = "paper-card-footer";
+
+        const stats = document.createElement("div");
+        stats.className = "paper-card-stats tabular";
+        stats.appendChild(makeBadge(`${formatInt(paper.decls || 0)} declarations formalized`, "badge--kind-def"));
+        if ((paper.megatheorems || 0) > 0) {
+          stats.appendChild(makeBadge(`${formatInt(paper.megatheorems)} megatheorem${paper.megatheorems === 1 ? "" : "s"}`, "badge--mega"));
+        }
+
+        const spineBtn = document.createElement("button");
+        spineBtn.type = "button";
+        spineBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--sm";
+        spineBtn.textContent = "View Formalized Spine \u2192";
+        spineBtn.addEventListener("click", e => {
+          e.stopPropagation();
+          openPaperDossier(paper.id, paper);
+        });
+
+        footer.append(stats, spineBtn);
+        card.appendChild(footer);
+
+        card.addEventListener("click", () => openPaperDossier(paper.id, paper));
+        card.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openPaperDossier(paper.id, paper);
+          }
+        });
+        list.appendChild(card);
+      }
+      dom.areaRoomBody.appendChild(list);
+      return;
+    }
+
+    if (state.areaTab === "landmarks") {
+      const landmarks = Array.isArray(detail.landmarks) ? detail.landmarks : [];
+      if (landmarks.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "tactile-card empty-state";
+        const h3 = document.createElement("h3");
+        h3.textContent = "No megatheorems in this slice";
+        const p = document.createElement("p");
+        p.textContent = "Try selecting All subtopics or browsing All Declarations.";
+        empty.append(h3, p);
+        dom.areaRoomBody.appendChild(empty);
+        return;
+      }
+      const list = document.createElement("div");
+      list.className = "results-list";
+      landmarks.forEach((decl, i) => {
+        list.appendChild(buildResultCard(decl, i, { selectable: false }));
+      });
+      dom.areaRoomBody.appendChild(list);
+      return;
+    }
+
+    if (state.areaTab === "subtopics") {
+      const areaMeta = detail.area || state.atlasAreaMap.get(state.area) || {};
+      const subareas = Array.isArray(areaMeta.subareas)
+        ? areaMeta.subareas
+        : (state.atlasAreaMap.get(state.area)?.subareas || []);
+      if (subareas.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "tactile-card empty-state";
+        const h3 = document.createElement("h3");
+        h3.textContent = "No L2 subtopics listed";
+        empty.append(h3);
+        dom.areaRoomBody.appendChild(empty);
+        return;
+      }
+      const grid = document.createElement("div");
+      grid.className = "subtopics-grid";
+      for (const sub of subareas) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "subtopic-hub-card";
+        const nm = document.createElement("span");
+        nm.className = "subtopic-hub-name";
+        nm.textContent = sub.name;
+        const st = document.createElement("span");
+        st.className = "subtopic-hub-stats tabular";
+        const parts = [`${formatInt(sub.decls || 0)} decls`];
+        if ((sub.megatheorems || 0) > 0) parts.push(`${formatInt(sub.megatheorems)} megas`);
+        if ((sub.papers || 0) > 0) parts.push(`${formatInt(sub.papers)} papers`);
+        st.textContent = parts.join(" \u00b7 ");
+        btn.append(nm, st);
+        btn.addEventListener("click", () => {
+          enterAreaRoom(state.area, sub.name, (sub.papers || 0) > 0 ? "papers" : "decls");
+        });
+        grid.appendChild(btn);
+      }
+      dom.areaRoomBody.appendChild(grid);
+    }
+  }
+
+  // --- Surprise Me (Random Megatheorem Serendipity) ---
+
+  async function triggerRandomMega() {
+    if (!state.ready) return;
+    const t0 = performance.now();
+    const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    try {
+      const res = await rpc({
+        op: "randomMega",
+        area: state.area || "",
+        seed
+      });
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+      if (res?.decl) {
+        openInspector(res.decl, {
+          randomMeta: {
+            elapsedMs,
+            totalMegas: res.totalMegas || state.manifest?.megatheorem_count || 0,
+            tele: res.rangeTelemetry || null
+          }
+        });
+        return;
+      }
+    } catch (_) {
+      // Fallback for older WASM builds without randomMega
+      const res = await rpc({
+        op: "search",
+        area: state.area || "",
+        megaOnly: true,
+        limit: 40,
+        offset: 0
+      }).catch(() => null);
+      const hits = Array.isArray(res?.hits) ? res.hits : [];
+      if (hits.length > 0) {
+        const pick = hits[Math.floor(Math.random() * hits.length)];
+        const elapsedMs = performance.now() - t0;
+        recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+        openInspector(pick, {
+          randomMeta: {
+            elapsedMs,
+            totalMegas: res.total || hits.length,
+            tele: res?.rangeTelemetry || null
+          }
+        });
+      }
+    }
+  }
+
+  // --- Interactive Detail Inspector & Paper Dossier Drawer ---
+
+  function openPaperDossierFromRef(ref) {
+    if (!ref) return;
+    const id = getRefPaperId(ref);
+    openPaperDossier(id, {
+      id,
+      title: ref.title || ref.doi || ref.uri || "Cited Paper",
+      authors: ref.authors || "",
+      year: ref.year || "",
+      doi: ref.doi || "",
+      url: ref.uri || ref.url || ""
+    });
+  }
+
+  async function openPaperDossier(paperId, fallbackPaper = null) {
+    const seq = ++paperSeq;
+    state.drawerMode = "paper";
     state.drawerOpen = true;
+    state.activePaper = fallbackPaper || { id: paperId, title: paperId || "Paper Dossier" };
+    state.returnToPaper = null;
+    state.randomMode = false;
 
+    dom.drawer.dataset.drawerMode = "paper";
     dom.drawerBackdrop.hidden = false;
     dom.drawer.hidden = false;
     dom.body.style.overflow = "hidden";
+    dom.drawerBackPaperBtn.hidden = true;
+    dom.drawerRandomBar.hidden = true;
+    dom.drawerDeclBody.hidden = true;
+    dom.drawerPaperBody.hidden = false;
+
+    renderPaperDossierHeader(state.activePaper, null);
+    dom.paperModulesSection.hidden = true;
+    dom.paperSpineList.textContent = "";
+    dom.paperSpineCount.textContent = "\u2026";
+    dom.paperSpineStatus.hidden = false;
+    dom.paperSpineStatus.textContent = "Loading formalized theorem spine\u2026";
+    dom.drawerClose.focus();
+
+    const t0 = performance.now();
+    let paper = state.activePaper;
+    let decls = [];
+    let total = 0;
+
+    try {
+      const res = await rpc({ op: "paper", id: paperId, limit: 200 });
+      if (seq !== paperSeq) return;
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+      if (res?.paper) {
+        paper = Object.assign({}, fallbackPaper || {}, res.paper);
+      }
+      decls = Array.isArray(res?.decls) ? res.decls : [];
+      total = typeof res?.total === "number" ? res.total : decls.length;
+    } catch (_) {
+      if (seq !== paperSeq) return;
+      // Fallback: search declarations matching paper title or DOI
+      const q = (fallbackPaper?.doi || fallbackPaper?.title || paperId || "").slice(0, 64);
+      if (q) {
+        const sr = await rpc({ op: "search", q, limit: 50, offset: 0 }).catch(() => null);
+        if (seq !== paperSeq) return;
+        decls = Array.isArray(sr?.hits) ? sr.hits : [];
+        total = typeof sr?.total === "number" ? sr.total : decls.length;
+      }
+    }
+
+    state.activePaper = paper;
+    renderPaperDossierHeader(paper, { total, decls });
+    renderPaperDossierBody(paper, decls, total);
+  }
+
+  function renderPaperDossierHeader(paper, loaded) {
+    dom.drawerBadges.textContent = "";
+    dom.drawerBadges.appendChild(makeBadge("Formalized Paper", "badge--mega"));
+    if (paper?.area) {
+      const areaBtn = document.createElement("button");
+      areaBtn.type = "button";
+      areaBtn.className = "badge badge--clickable";
+      areaBtn.textContent = paper.area;
+      areaBtn.addEventListener("click", () => {
+        closeInspector();
+        enterAreaRoom(paper.area, "", "papers");
+      });
+      dom.drawerBadges.appendChild(areaBtn);
+    }
+    const subs = Array.isArray(paper?.subareas) ? paper.subareas : [];
+    for (const sub of subs.slice(0, 3)) {
+      const subBtn = document.createElement("button");
+      subBtn.type = "button";
+      subBtn.className = "badge badge--clickable";
+      subBtn.textContent = sub;
+      subBtn.addEventListener("click", () => {
+        closeInspector();
+        enterAreaRoom(paper.area || "", sub, "papers");
+      });
+      dom.drawerBadges.appendChild(subBtn);
+    }
+
+    dom.drawerTitle.textContent = paper?.title || paper?.doi || paper?.id || "Formalized Paper";
+    const authorLine = [
+      Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || ""),
+      paper?.year ? String(paper.year) : ""
+    ].filter(Boolean).join(" \u00b7 ");
+    dom.drawerBreadcrumb.textContent = authorLine;
+
+    const extUrl = normalizeRefUrl(paper);
+    if (extUrl) {
+      dom.paperDossierExtLink.href = extUrl;
+      dom.paperDossierExtLink.hidden = false;
+    } else {
+      dom.paperDossierExtLink.hidden = true;
+    }
+
+    const declCount = loaded ? loaded.total : (paper?.decls || 0);
+    const megaCount = loaded
+      ? loaded.decls.filter(d => d.mega).length
+      : (paper?.megatheorems || 0);
+    const modCount = Array.isArray(paper?.modules) ? paper.modules.length : 0;
+
+    dom.paperDossierKpis.textContent = "";
+    const pills = [
+      `${formatInt(declCount)} declarations`,
+      `${formatInt(megaCount)} megatheorems`
+    ];
+    if (modCount > 0) pills.push(`${formatInt(modCount)} modules`);
+    for (const t of pills) {
+      const sp = document.createElement("span");
+      sp.className = "kpi-pill";
+      sp.textContent = t;
+      dom.paperDossierKpis.appendChild(sp);
+    }
+  }
+
+  function renderPaperDossierBody(paper, decls, total) {
+    // Formalized Modules
+    const modules = Array.isArray(paper?.modules) && paper.modules.length > 0
+      ? paper.modules
+      : Array.from(new Set(decls.map(d => d.module).filter(Boolean)));
+    dom.paperModulesList.textContent = "";
+    if (modules.length > 0) {
+      dom.paperModulesSection.hidden = false;
+      dom.paperModulesCount.textContent = formatInt(modules.length);
+      for (const mod of modules) {
+        const row = document.createElement("div");
+        row.className = "paper-module-row";
+        const nm = document.createElement("span");
+        nm.className = "paper-module-name";
+        nm.textContent = mod;
+        nm.title = mod;
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
+        copyBtn.textContent = "Copy import";
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(`import ${mod}`);
+            copyBtn.textContent = "Copied!";
+            setTimeout(() => { copyBtn.textContent = "Copy import"; }, 1200);
+          } catch (_) {}
+        });
+        row.append(nm, copyBtn);
+        dom.paperModulesList.appendChild(row);
+      }
+    } else {
+      dom.paperModulesSection.hidden = true;
+    }
+
+    // Formalized Theorem Spine (megatheorems first, then structures/classes/defs/theorems)
+    const kindOrder = { structure: 1, class: 2, inductive: 3, def: 4, abbrev: 5, theorem: 6, lemma: 7 };
+    const sorted = decls.slice().sort((a, b) => {
+      if (Boolean(a.mega) !== Boolean(b.mega)) return a.mega ? -1 : 1;
+      const ka = kindOrder[String(a.kind || "").toLowerCase()] ?? 9;
+      const kb = kindOrder[String(b.kind || "").toLowerCase()] ?? 9;
+      if (ka !== kb) return ka - kb;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+
+    dom.paperSpineCount.textContent = formatInt(total || sorted.length);
+    dom.paperSpineList.textContent = "";
+    if (sorted.length === 0) {
+      dom.paperSpineStatus.hidden = false;
+      dom.paperSpineStatus.textContent = "No linked declarations found for this paper in the current index.";
+      return;
+    }
+
+    dom.paperSpineStatus.hidden = true;
+    const frag = document.createDocumentFragment();
+    for (const d of sorted) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "spine-item" + (d.mega ? " spine-item--mega" : "");
+
+      const top = document.createElement("div");
+      top.className = "spine-item-top";
+      const badges = document.createElement("div");
+      badges.className = "card-badges";
+      const kk = String(d.kind || "decl").toLowerCase();
+      badges.appendChild(makeBadge(d.kind || "decl", `badge--kind-${kk}`));
+      if (d.mega) badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      const loc = document.createElement("span");
+      loc.className = "card-location tabular";
+      loc.textContent = d.line ? `L${d.line}` : "";
+      top.append(badges, loc);
+
+      const nm = document.createElement("div");
+      nm.className = "spine-item-name";
+      nm.textContent = d.name || d.short || "";
+
+      btn.append(top, nm);
+      if (d.doc) {
+        const docEl = document.createElement("div");
+        docEl.className = "spine-item-doc";
+        const snippet = d.doc.length > 140 ? d.doc.slice(0, 138).trimEnd() + "\u2026" : d.doc;
+        appendFormattedDoc(docEl, snippet, "");
+        btn.appendChild(docEl);
+      }
+
+      btn.addEventListener("click", () => {
+        openInspector(d, { fromPaper: paper });
+      });
+      frag.appendChild(btn);
+    }
+    dom.paperSpineList.appendChild(frag);
+  }
+
+  function openInspector(hit, { fromPaper = null, randomMeta = null } = {}) {
+    if (!hit) return;
+    const seq = ++inspectSeq;
+    state.drawerMode = "decl";
+    state.activeDecl = hit;
+    state.returnToPaper = fromPaper || null;
+    state.randomMode = Boolean(randomMeta);
+    state.lastRandomMeta = randomMeta || null;
+    state.drawerOpen = true;
+
+    dom.drawer.dataset.drawerMode = "decl";
+    dom.drawerBackdrop.hidden = false;
+    dom.drawer.hidden = false;
+    dom.body.style.overflow = "hidden";
+    dom.drawerDeclBody.hidden = false;
+    dom.drawerPaperBody.hidden = true;
+    dom.drawerBackPaperBtn.hidden = !fromPaper;
+
+    if (randomMeta) {
+      dom.drawerRandomBar.hidden = false;
+      const parts = [];
+      if (typeof randomMeta.elapsedMs === "number") parts.push(`\u26a1 ${formatMs(randomMeta.elapsedMs)}`);
+      if (randomMeta.tele) {
+        if (randomMeta.tele.misses > 0) {
+          parts.push(`+${formatInt(randomMeta.tele.misses)}\u00d7 HTTP 206 (${formatIEC(randomMeta.tele.netBytes || 0, 0)})`);
+        } else if (randomMeta.tele.hits > 0) {
+          parts.push("OPFS HIT");
+        } else {
+          parts.push("INDEX LOCAL");
+        }
+      } else {
+        parts.push("OPFS HIT");
+      }
+      if (randomMeta.totalMegas > 0) {
+        parts.push(`${formatInt(randomMeta.totalMegas)} megatheorems`);
+      }
+      dom.drawerRandomMeta.textContent = parts.join(" \u00b7 ");
+    } else {
+      dom.drawerRandomBar.hidden = true;
+    }
 
     // Header badges
     dom.drawerBadges.textContent = "";
     const kindKey = String(hit.kind || "decl").toLowerCase();
     dom.drawerBadges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
     if (hit.mega) dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
-    if (hit.area) dom.drawerBadges.appendChild(makeBadge(hit.area, ""));
+    if (hit.area) {
+      const areaBadge = document.createElement("button");
+      areaBadge.type = "button";
+      areaBadge.className = "badge badge--clickable";
+      areaBadge.textContent = hit.area;
+      areaBadge.addEventListener("click", () => {
+        closeInspector();
+        enterAreaRoom(hit.area, "", "papers");
+      });
+      dom.drawerBadges.appendChild(areaBadge);
+    }
 
     dom.drawerTitle.textContent = hit.name || hit.short || "";
-    dom.drawerBreadcrumb.textContent = [hit.area, hit.subarea, hit.file ? `${hit.file}:${hit.line || 1}` : ""]
-      .filter(Boolean)
-      .join(" \u00b7 ");
+    dom.drawerBreadcrumb.textContent = "";
+    const crumbBits = [];
+    if (hit.area) {
+      crumbBits.push({ label: hit.area, onClick: () => { closeInspector(); enterAreaRoom(hit.area, "", "papers"); } });
+    }
+    if (hit.subarea) {
+      crumbBits.push({ label: hit.subarea, onClick: () => { closeInspector(); enterAreaRoom(hit.area || "", hit.subarea, "papers"); } });
+    }
+    if (hit.file) {
+      crumbBits.push({ label: `${hit.file}:${hit.line || 1}`, onClick: null });
+    }
+    crumbBits.forEach((b, i) => {
+      if (i > 0) {
+        dom.drawerBreadcrumb.appendChild(document.createTextNode(" \u00b7 "));
+      }
+      if (b.onClick) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "crumb-chip";
+        btn.textContent = b.label;
+        btn.addEventListener("click", b.onClick);
+        dom.drawerBreadcrumb.appendChild(btn);
+      } else {
+        dom.drawerBreadcrumb.appendChild(document.createTextNode(b.label));
+      }
+    });
 
     const importLine = hit.module ? `import ${hit.module}` : "";
     dom.drawerImportCode.textContent = importLine || (hit.file || "");
@@ -891,26 +2097,42 @@
       : GITHUB_REPO_URL;
     dom.drawerGithubLink.href = ghUrl;
 
-    dom.drawerSignature.textContent = hit.sig || "(signature unavailable)";
+    if (hit.sig) {
+      renderLeanSignature(dom.drawerSignature, hit.sig);
+    } else {
+      dom.drawerSignature.textContent = "(signature unavailable)";
+    }
 
     if (hit.doc) {
       dom.drawerDocSection.hidden = false;
-      dom.drawerDocstring.textContent = hit.doc;
+      appendFormattedDoc(dom.drawerDocstring, hit.doc, "");
     } else {
       dom.drawerDocSection.hidden = true;
     }
 
-    // Literature citations
+    // Literature citations (each links to Paper Dossier AND external DOI/URI)
     if (Array.isArray(hit.refs) && hit.refs.length > 0) {
       dom.drawerRefsSection.hidden = false;
       dom.drawerRefsList.textContent = "";
       for (const ref of hit.refs) {
         const li = document.createElement("li");
         li.className = "ref-item";
+
+        const head = document.createElement("div");
+        head.className = "ref-item-head";
+
         const titleDiv = document.createElement("div");
         titleDiv.className = "ref-title";
         titleDiv.textContent = ref.title || ref.doi || ref.uri || "Citation";
-        li.appendChild(titleDiv);
+
+        const dossierBtn = document.createElement("button");
+        dossierBtn.type = "button";
+        dossierBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
+        dossierBtn.textContent = "Paper Dossier \u2192";
+        dossierBtn.addEventListener("click", () => openPaperDossierFromRef(ref));
+
+        head.append(titleDiv, dossierBtn);
+        li.appendChild(head);
 
         const metaDiv = document.createElement("div");
         metaDiv.className = "ref-meta";
@@ -950,6 +2172,9 @@
     if (!state.drawerOpen) return;
     state.drawerOpen = false;
     state.activeDecl = null;
+    state.activePaper = null;
+    state.returnToPaper = null;
+    state.randomMode = false;
     dom.drawerBackdrop.hidden = true;
     dom.drawer.hidden = true;
     dom.body.style.overflow = "";
@@ -1063,7 +2288,139 @@
     return (bitmap[idx >> 3] & (1 << (idx & 7))) !== 0;
   }
 
+  function recordOpTelemetry(elapsedMs, tele) {
+    if (typeof elapsedMs === "number" && Number.isFinite(elapsedMs)) {
+      state.lastOpElapsedMs = elapsedMs;
+    }
+    if (tele !== undefined) {
+      state.lastOpTele = tele;
+    }
+    updateMiniOpfsStrip();
+  }
+
+  function drawMiniPieceBar() {
+    const canvas = dom.miniPieceBar;
+    if (!canvas) return;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const cssWidth = Math.max(80, Math.floor(canvas.clientWidth || canvas.parentElement?.clientWidth || 240));
+    const cssHeight = 14;
+    const targetW = Math.floor(cssWidth * dpr);
+    const targetH = Math.floor(cssHeight * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Base remote (unfetched) fill: #f7f7ea
+    ctx.fillStyle = "#f7f7ea";
+    ctx.fillRect(0, 0, cssWidth, cssHeight);
+
+    const cs = state.cacheStatus;
+    if (!cs) {
+      ctx.restore();
+      return;
+    }
+
+    if (cs.mode !== "lazy-range") {
+      // Full-pack mode: 100% cached locally
+      ctx.fillStyle = "#2d9e2c";
+      ctx.fillRect(0, 0, cssWidth, cssHeight);
+      ctx.restore();
+      return;
+    }
+
+    const segments = Array.isArray(cs.segments) ? cs.segments : [];
+    const totalBytes = segments.reduce((sum, s) => sum + Math.max(0, Number(s.size) || 0), 0);
+    if (totalBytes <= 0) {
+      ctx.restore();
+      return;
+    }
+
+    let cursorX = 0;
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+      const seg = segments[sIdx];
+      const segBytes = Math.max(0, Number(seg.size) || 0);
+      const segW = sIdx === segments.length - 1
+        ? Math.max(1, cssWidth - cursorX)
+        : Math.max(1, Math.round((segBytes / totalBytes) * cssWidth));
+      const totalBlocks = Math.max(1, Number(seg.blocks) || 1);
+      const recentSet = new Set(Array.isArray(seg.recentBlocks) ? seg.recentBlocks : []);
+
+      for (let px = 0; px < segW; px++) {
+        const bStart = Math.floor((px / segW) * totalBlocks);
+        const bEnd = Math.max(bStart + 1, Math.floor(((px + 1) / segW) * totalBlocks));
+        let hasRecent = false;
+        let hasCached = false;
+        for (let b = bStart; b < bEnd && b < totalBlocks; b++) {
+          if (recentSet.has(b)) {
+            hasRecent = true;
+            break;
+          }
+          if (!hasCached && isBitmapBitSet(seg.bitmap, b)) {
+            hasCached = true;
+          }
+        }
+        if (hasRecent) {
+          ctx.fillStyle = "#3435b4";
+          ctx.fillRect(cursorX + px, 0, 1, cssHeight);
+        } else if (hasCached) {
+          ctx.fillStyle = "#2d9e2c";
+          ctx.fillRect(cursorX + px, 0, 1, cssHeight);
+        }
+      }
+
+      if (sIdx > 0) {
+        ctx.fillStyle = "rgba(11, 11, 11, 0.35)";
+        ctx.fillRect(cursorX, 0, 1, cssHeight);
+      }
+      cursorX += segW;
+    }
+
+    ctx.restore();
+  }
+
+  function updateMiniOpfsStrip() {
+    drawMiniPieceBar();
+    const cs = state.cacheStatus;
+    if (!cs) {
+      dom.miniOpfsReadout.textContent = "Initializing TreeDB OPFS\u2026";
+      return;
+    }
+    const parts = [];
+    if (state.lastOpElapsedMs !== null) {
+      parts.push(`\u26a1 ${formatMs(state.lastOpElapsedMs)}`);
+    }
+    const tele = state.lastOpTele;
+    if (cs.mode === "lazy-range") {
+      if (tele && tele.misses > 0) {
+        parts.push(`+${formatInt(tele.misses)}\u00d7 HTTP 206 (${formatIEC(tele.netBytes || 0, 0)})`);
+      } else if (tele && tele.hits > 0) {
+        parts.push("OPFS HIT");
+      } else if (state.lastOpElapsedMs !== null) {
+        parts.push("INDEX LOCAL");
+      }
+      const localBytes = (cs.indexBytes || 0) + (cs.cachedSegmentBytes || 0);
+      const totalBytes = (cs.indexBytes || 0) + (cs.totalSegmentBytes || 0);
+      if (totalBytes > 0) {
+        const pct = ((localBytes / totalBytes) * 100).toFixed(1);
+        parts.push(`${formatMiBValue(localBytes, 1)} / ${formatMiBValue(totalBytes, 1)} MiB (${pct}%)`);
+      }
+    } else {
+      parts.push("OPFS LOCAL");
+      if (cs.indexBytes > 0) {
+        parts.push(`${formatIEC(cs.indexBytes, 1)} (100%)`);
+      }
+    }
+    dom.miniOpfsReadout.textContent = parts.join(" \u00b7 ") || "OPFS Ready";
+  }
+
   function updateOpfsTriggerMeter() {
+    updateMiniOpfsStrip();
     const cs = state.cacheStatus;
     if (!cs) {
       dom.opfsBtnLabel.textContent = "OPFS Inspector";
@@ -1104,11 +2461,15 @@
 
     if (!evt.hit) {
       dom.opfsInspectorBtn.classList.add("is-active-fetch");
+      dom.miniOpfsStrip.classList.add("is-fetching");
       clearTimeout(fetchFlashTimer);
       fetchFlashTimer = setTimeout(() => {
         dom.opfsInspectorBtn.classList.remove("is-active-fetch");
+        dom.miniOpfsStrip.classList.remove("is-fetching");
       }, 900);
     }
+
+    updateMiniOpfsStrip();
 
     if (state.opfsOpen) {
       renderRangeIoFeed();
@@ -1556,9 +2917,11 @@
   function resetAllFiltersAndSearch() {
     state.query = "";
     state.area = "";
+    state.subarea = "";
     state.kind = "";
     state.megaOnly = false;
     state.carriersOnly = false;
+    state.forceFeed = false;
     state.sort = "relevance";
     dom.searchInput.value = "";
     updateClearButton();
@@ -1570,6 +2933,90 @@
     e.preventDefault();
     closeInspector();
     resetAllFiltersAndSearch();
+  });
+
+  dom.miniOpfsInspectBtn.addEventListener("click", () => {
+    if (state.opfsOpen) closeOpfsInspector();
+    else openOpfsInspector();
+  });
+
+  dom.surpriseBtn.addEventListener("click", () => {
+    triggerRandomMega();
+  });
+
+  dom.drawerNextRandomBtn.addEventListener("click", () => {
+    triggerRandomMega();
+  });
+
+  dom.drawerBackPaperBtn.addEventListener("click", () => {
+    if (state.returnToPaper) {
+      const p = state.returnToPaper;
+      openPaperDossier(p.id || getRefPaperId(p), p);
+    }
+  });
+
+  dom.atlasBrowseMegasBtn.addEventListener("click", () => {
+    state.query = "";
+    state.area = "";
+    state.subarea = "";
+    state.kind = "";
+    state.megaOnly = true;
+    state.carriersOnly = false;
+    state.forceFeed = false;
+    dom.searchInput.value = "";
+    updateClearButton();
+    syncUrlQuery();
+    runSearch({ resetOffset: true });
+  });
+
+  dom.statBtnDecls.addEventListener("click", () => {
+    state.query = "";
+    state.area = "";
+    state.subarea = "";
+    state.kind = "";
+    state.megaOnly = false;
+    state.carriersOnly = false;
+    state.forceFeed = true;
+    dom.searchInput.value = "";
+    updateClearButton();
+    syncUrlQuery();
+    runSearch({ resetOffset: true });
+    dom.feedView.scrollIntoView({ block: "start" });
+  });
+
+  dom.statBtnFiles.addEventListener("click", () => {
+    state.query = "";
+    state.area = "";
+    state.subarea = "";
+    state.kind = "";
+    state.megaOnly = false;
+    state.carriersOnly = false;
+    state.forceFeed = true;
+    dom.searchInput.value = "";
+    updateClearButton();
+    syncUrlQuery();
+    runSearch({ resetOffset: true });
+    dom.feedView.scrollIntoView({ block: "start" });
+  });
+
+  dom.statBtnAreas.addEventListener("click", () => {
+    resetAllFiltersAndSearch();
+    dom.atlasAreasSection.scrollIntoView({ block: "start" });
+  });
+
+  dom.statBtnMegas.addEventListener("click", () => {
+    state.query = "";
+    state.area = "";
+    state.subarea = "";
+    state.kind = "";
+    state.megaOnly = true;
+    state.carriersOnly = false;
+    state.forceFeed = false;
+    dom.searchInput.value = "";
+    updateClearButton();
+    syncUrlQuery();
+    runSearch({ resetOffset: true });
+    dom.feedView.scrollIntoView({ block: "start" });
   });
 
   dom.searchForm.addEventListener("submit", e => {
@@ -1624,10 +3071,13 @@
 
   dom.resetFiltersBtn.addEventListener("click", () => {
     state.area = "";
+    state.subarea = "";
     state.kind = "";
     state.megaOnly = false;
     state.carriersOnly = false;
+    state.forceFeed = false;
     state.sort = "relevance";
+    syncUrlQuery();
     runSearch({ resetOffset: true });
   });
 
@@ -1682,6 +3132,7 @@
   });
 
   window.addEventListener("resize", () => {
+    drawMiniPieceBar();
     if (state.opfsOpen) {
       renderOpfsSegments();
     }
@@ -1750,7 +3201,15 @@
       return;
     }
 
-    if (state.drawerOpen || state.opfsOpen) return;
+    if (state.opfsOpen) return;
+
+    if ((e.key === "r" || e.key === "R") && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      triggerRandomMega();
+      return;
+    }
+
+    if (state.drawerOpen) return;
 
     if (e.key === "/" && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -1780,10 +3239,16 @@
   // --- Boot ---
   const initParams = new URLSearchParams(window.location.search);
   const initialQ = initParams.get("q") || "";
+  const initialArea = initParams.get("area") || "";
+  const initialSubarea = initParams.get("subarea") || "";
   if (initialQ) {
     state.query = initialQ;
     dom.searchInput.value = initialQ;
     updateClearButton();
+  }
+  if (initialArea) {
+    state.area = initialArea;
+    state.subarea = initialSubarea;
   }
 
   // Release OPFS Web Lock & sync handles immediately when navigating or refreshing.
