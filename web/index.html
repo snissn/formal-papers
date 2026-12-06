@@ -105,20 +105,42 @@
   </div>
 
   <main>
-    <section class="hero">
-      <div class="rail hero-inner">
-        <p class="eyebrow">PAPERLIB &middot; LEAN 4 FORMAL MATHEMATICS</p>
-        <h1 class="hero-title">Search Formal Papers &amp; PaperLib locally in milliseconds.</h1>
-        <p class="hero-sub">Zero backend servers. The full Lean 4 declaration index streams once into browser OPFS and runs natively inside TreeDB&rsquo;s <code>js/wasm</code> B+Tree engine.</p>
-      </div>
-    </section>
-
     <section class="search-band" aria-label="Search PaperLib declarations">
       <div class="rail search-band-inner">
+        <div class="scholar-head">
+          <div class="scholar-head-copy">
+            <h1 class="hero-title">Formal Papers &amp; PaperLib</h1>
+            <p class="hero-sub">Machine-checked Lean 4 theorems, definitions, and literature citations &mdash; running locally in TreeDB <code>js/wasm</code>.</p>
+          </div>
+          <div id="stat-tray" class="stat-tray" hidden aria-label="Corpus summary">
+            <button id="stat-btn-decls" class="stat-pill" type="button" title="Browse all indexed Lean 4 declarations">
+              <strong id="stat-decls" class="tabular">&mdash;</strong>
+              <span>decls</span>
+            </button>
+            <button id="stat-btn-files" class="stat-pill" type="button" title="Browse declarations across all Lean 4 files">
+              <strong id="stat-files" class="tabular">&mdash;</strong>
+              <span>files</span>
+            </button>
+            <button id="stat-btn-areas" class="stat-pill" type="button" title="Jump to the Mathematical Areas Atlas">
+              <strong id="stat-areas" class="tabular">&mdash;</strong>
+              <span>areas</span>
+            </button>
+            <button id="stat-btn-megas" class="stat-pill" type="button" title="Filter to all megatheorems and @[megatheorem_corollary] declarations">
+              <strong id="stat-megas" class="tabular">&mdash;</strong>
+              <span>megatheorems</span>
+            </button>
+            <span class="stat-commit-wrap">
+              <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/formal-papers" target="_blank" rel="noopener noreferrer">&mdash;</a>
+              <span class="stat-dot" aria-hidden="true">&middot;</span>
+              <a id="stat-release" class="link-action" href="https://github.com/snissn/formal-papers/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
+            </span>
+          </div>
+        </div>
+
         <form class="search-form" id="search-form" role="search" autocomplete="off">
           <div class="search-row">
             <div class="search-input-wrap">
-              <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7.5"/>
                 <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/>
               </svg>
@@ -127,7 +149,7 @@
                 class="search-input"
                 type="search"
                 name="q"
-                placeholder="Search theorems, definitions, carriers, modules, or citations&hellip;"
+                placeholder="Search theorems, definitions, modules, authors, or citations&hellip;"
                 aria-label="Search Lean 4 declarations"
                 spellcheck="false"
                 autocomplete="off"
@@ -136,11 +158,6 @@
               <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>&times;</button>
               <kbd class="kbd-hint" aria-hidden="true">/</kbd>
             </div>
-            <button id="surprise-btn" class="tactile-btn tactile-btn--primary surprise-btn" type="button" disabled title="Jump to a random megatheorem (keyboard shortcut: r)">
-              <span aria-hidden="true">&#127922;</span>
-              <span>Surprise Me</span>
-              <kbd class="kbd-hint kbd-hint--inline" aria-hidden="true">r</kbd>
-            </button>
           </div>
         </form>
 
@@ -161,33 +178,6 @@
           </div>
           <div class="progress-track" aria-hidden="true">
             <div id="hydration-bar" class="progress-fill" style="width: 6%"></div>
-          </div>
-        </div>
-
-        <div id="stat-tray" class="stat-tray" hidden>
-          <button id="stat-btn-decls" class="stat-cell stat-cell--btn" type="button" title="Browse all indexed Lean 4 declarations">
-            <span class="stat-label">Declarations</span>
-            <strong id="stat-decls" class="stat-val tabular">&mdash;</strong>
-          </button>
-          <button id="stat-btn-files" class="stat-cell stat-cell--btn" type="button" title="Browse declarations across all Lean 4 files">
-            <span class="stat-label">Lean Files</span>
-            <strong id="stat-files" class="stat-val tabular">&mdash;</strong>
-          </button>
-          <button id="stat-btn-areas" class="stat-cell stat-cell--btn" type="button" title="Jump to the 30 Mathematical Areas Atlas">
-            <span class="stat-label">Math Areas</span>
-            <strong id="stat-areas" class="stat-val tabular">&mdash;</strong>
-          </button>
-          <button id="stat-btn-megas" class="stat-cell stat-cell--btn" type="button" title="Filter to all megatheorems and @[megatheorem_corollary] declarations">
-            <span class="stat-label">Megatheorems</span>
-            <strong id="stat-megas" class="stat-val tabular">&mdash;</strong>
-          </button>
-          <div class="stat-cell stat-cell--meta">
-            <span class="stat-label">Indexed Commit</span>
-            <span class="stat-links">
-              <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/formal-papers" target="_blank" rel="noopener noreferrer">&mdash;</a>
-              <span class="stat-dot" aria-hidden="true">&middot;</span>
-              <a id="stat-release" class="link-action" href="https://github.com/snissn/formal-papers/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
-            </span>
           </div>
         </div>
       </div>
@@ -216,26 +206,22 @@
           </div>
 
           <div class="facet-group">
-            <label class="facet-group-label" for="sort-select">Sort order</label>
-            <select id="sort-select" class="tactile-select">
-              <option value="relevance">Relevance</option>
-              <option value="name">Name (A&ndash;Z)</option>
-              <option value="area">Mathematical Area</option>
-            </select>
-          </div>
-
-          <div class="facet-group">
-            <span class="facet-group-label">Quick toggles</span>
-            <label class="toggle-row" title="Includes both direct megatheorems and @[megatheorem_corollary] declarations (4,591 total vs. 629 raw megatheorem keywords)">
+            <span class="facet-group-label">Quick filters</span>
+            <label class="toggle-row" title="Includes both direct megatheorems and @[megatheorem_corollary] declarations">
               <input id="toggle-mega" type="checkbox">
-              <span class="toggle-text">Megatheorems only <span class="toggle-sub">(incl. corollaries)</span></span>
+              <span class="toggle-text">Megatheorems only</span>
               <span id="count-mega" class="facet-count tabular">0</span>
             </label>
-            <label class="toggle-row">
+            <label id="toggle-carriers-row" class="toggle-row" hidden>
               <input id="toggle-carriers" type="checkbox">
               <span class="toggle-text">Carriers only</span>
               <span id="count-carriers" class="facet-count tabular">0</span>
             </label>
+          </div>
+
+          <div class="facet-group">
+            <span class="facet-group-label">Mathematical areas</span>
+            <div id="area-facets" class="area-list" role="group" aria-label="Filter by mathematical area"></div>
           </div>
 
           <div class="facet-group">
@@ -244,8 +230,12 @@
           </div>
 
           <div class="facet-group">
-            <span class="facet-group-label">Mathematical areas</span>
-            <div id="area-facets" class="area-list" role="group" aria-label="Filter by mathematical area"></div>
+            <label class="facet-group-label" for="sort-select">Sort order</label>
+            <select id="sort-select" class="tactile-select">
+              <option value="relevance">Relevance</option>
+              <option value="name">Name (A&ndash;Z)</option>
+              <option value="area">Mathematical Area</option>
+            </select>
           </div>
         </div>
       </aside>

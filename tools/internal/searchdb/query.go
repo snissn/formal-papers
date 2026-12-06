@@ -233,15 +233,16 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	}
 
 	terms := TokenizeQuery(q.Q)
-	var filterLists [][]uint32
+	var areaFilter, subareaFilter, kindFilter, megaFilter, carrierFilter []uint32
 
-	// Collect filter posting lists.
+	// Collect filter posting lists separately so facet histograms can be computed
+	// disjunctively (excluding each facet's own active filter).
 	if q.Area != "" {
 		ids := e.areaLists[q.Area]
 		if len(ids) == 0 {
 			return emptyResult(start), nil
 		}
-		filterLists = append(filterLists, ids)
+		areaFilter = ids
 		if q.Subarea != "" {
 			subIDs, err := e.loadPostings(KeySubarea(q.Area, q.Subarea))
 			if err != nil {
@@ -250,7 +251,7 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 			if len(subIDs) == 0 {
 				return emptyResult(start), nil
 			}
-			filterLists = append(filterLists, subIDs)
+			subareaFilter = subIDs
 		}
 	}
 	if q.Kind != "" {
@@ -258,19 +259,19 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		if len(ids) == 0 {
 			return emptyResult(start), nil
 		}
-		filterLists = append(filterLists, ids)
+		kindFilter = ids
 	}
 	if q.MegaOnly {
 		if len(e.megaList) == 0 {
 			return emptyResult(start), nil
 		}
-		filterLists = append(filterLists, e.megaList)
+		megaFilter = e.megaList
 	}
 	if q.CarriersOnly {
 		if len(e.carrierList) == 0 {
 			return emptyResult(start), nil
 		}
-		filterLists = append(filterLists, e.carrierList)
+		carrierFilter = e.carrierList
 	}
 
 	// Collect term posting lists (with bounded prefix expansion on the last term).
@@ -303,9 +304,28 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		termLists = append(termLists, ids)
 	}
 
-	allLists := make([][]uint32, 0, len(filterLists)+len(termLists))
-	allLists = append(allLists, filterLists...)
-	allLists = append(allLists, termLists...)
+	buildLists := func(includeArea, includeKind, includeMega, includeCarrier bool) [][]uint32 {
+		out := make([][]uint32, 0, len(termLists)+5)
+		if includeArea && areaFilter != nil {
+			out = append(out, areaFilter)
+			if subareaFilter != nil {
+				out = append(out, subareaFilter)
+			}
+		}
+		if includeKind && kindFilter != nil {
+			out = append(out, kindFilter)
+		}
+		if includeMega && megaFilter != nil {
+			out = append(out, megaFilter)
+		}
+		if includeCarrier && carrierFilter != nil {
+			out = append(out, carrierFilter)
+		}
+		out = append(out, termLists...)
+		return out
+	}
+
+	allLists := buildLists(true, true, true, true)
 
 	// Browse mode with no query terms and no active filters.
 	if len(allLists) == 0 {
@@ -341,18 +361,26 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		}, nil
 	}
 
+	// Compute disjunctive facet histograms (each facet excludes its own active
+	// filter so selecting an Area/Kind never zeroes out sibling choices).
+	facets := e.computeDisjunctiveFacets(
+		buildLists(false, true, true, true),
+		buildLists(true, false, true, true),
+		buildLists(true, true, false, true),
+		buildLists(true, true, true, false),
+	)
+
 	// Intersect smallest lists first.
-	sort.Slice(allLists, func(i, j int) bool { return len(allLists[i]) < len(allLists[j]) })
-	candidates := allLists[0]
-	for i := 1; i < len(allLists); i++ {
-		candidates = IntersectPostings(candidates, allLists[i])
-		if len(candidates) == 0 {
-			return emptyResult(start), nil
-		}
+	candidates, _ := intersectAllLists(allLists)
+	if len(candidates) == 0 {
+		return SearchResult{
+			Hits:      []DeclRecord{},
+			Total:     0,
+			Facets:    facets,
+			ElapsedMs: elapsedMs(start),
+		}, nil
 	}
 
-	// Compute live facet histograms strictly on uint32 docID lists.
-	facets := e.computeFacets(candidates)
 	total := len(candidates)
 	if offset >= total {
 		return SearchResult{
@@ -541,40 +569,85 @@ func (e *Engine) selectTopIDs(candidates []uint32, _ [][]uint32, exactLastSet ma
 	return out
 }
 
-func (e *Engine) computeFacets(candidates []uint32) Facets {
-	areas := make([]FacetCount, 0, len(e.manifest.Areas))
-	for _, a := range e.manifest.Areas {
-		c := IntersectCount(candidates, e.areaLists[a.Name])
-		if c > 0 {
-			areas = append(areas, FacetCount{Name: a.Name, Count: c})
+func intersectAllLists(lists [][]uint32) ([]uint32, bool) {
+	if len(lists) == 0 {
+		return nil, true
+	}
+	ordered := make([][]uint32, len(lists))
+	copy(ordered, lists)
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) < len(ordered[j]) })
+	cur := ordered[0]
+	for i := 1; i < len(ordered); i++ {
+		cur = IntersectPostings(cur, ordered[i])
+		if len(cur) == 0 {
+			return nil, false
 		}
 	}
-	sort.Slice(areas, func(i, j int) bool {
-		if areas[i].Count != areas[j].Count {
-			return areas[i].Count > areas[j].Count
-		}
-		return areas[i].Name < areas[j].Name
-	})
+	return cur, false
+}
 
-	kinds := make([]FacetCount, 0, len(e.manifest.Kinds))
-	for _, k := range e.manifest.Kinds {
-		c := IntersectCount(candidates, e.kindLists[k.Name])
-		if c > 0 {
-			kinds = append(kinds, FacetCount{Name: k.Name, Count: c})
+func (e *Engine) computeDisjunctiveFacets(areaBaseLists, kindBaseLists, megaBaseLists, carrierBaseLists [][]uint32) Facets {
+	var areas []FacetCount
+	if areaBase, all := intersectAllLists(areaBaseLists); all {
+		areas = e.manifest.Areas
+	} else if len(areaBase) > 0 {
+		areas = make([]FacetCount, 0, len(e.manifest.Areas))
+		for _, a := range e.manifest.Areas {
+			c := IntersectCount(areaBase, e.areaLists[a.Name])
+			if c > 0 {
+				areas = append(areas, FacetCount{Name: a.Name, Count: c})
+			}
 		}
+		sort.Slice(areas, func(i, j int) bool {
+			if areas[i].Count != areas[j].Count {
+				return areas[i].Count > areas[j].Count
+			}
+			return areas[i].Name < areas[j].Name
+		})
+	} else {
+		areas = []FacetCount{}
 	}
-	sort.Slice(kinds, func(i, j int) bool {
-		if kinds[i].Count != kinds[j].Count {
-			return kinds[i].Count > kinds[j].Count
+
+	var kinds []FacetCount
+	if kindBase, all := intersectAllLists(kindBaseLists); all {
+		kinds = e.manifest.Kinds
+	} else if len(kindBase) > 0 {
+		kinds = make([]FacetCount, 0, len(e.manifest.Kinds))
+		for _, k := range e.manifest.Kinds {
+			c := IntersectCount(kindBase, e.kindLists[k.Name])
+			if c > 0 {
+				kinds = append(kinds, FacetCount{Name: k.Name, Count: c})
+			}
 		}
-		return kinds[i].Name < kinds[j].Name
-	})
+		sort.Slice(kinds, func(i, j int) bool {
+			if kinds[i].Count != kinds[j].Count {
+				return kinds[i].Count > kinds[j].Count
+			}
+			return kinds[i].Name < kinds[j].Name
+		})
+	} else {
+		kinds = []FacetCount{}
+	}
+
+	megaCount := 0
+	if megaBase, all := intersectAllLists(megaBaseLists); all {
+		megaCount = len(e.megaList)
+	} else if len(megaBase) > 0 {
+		megaCount = IntersectCount(megaBase, e.megaList)
+	}
+
+	carrierCount := 0
+	if carrierBase, all := intersectAllLists(carrierBaseLists); all {
+		carrierCount = len(e.carrierList)
+	} else if len(carrierBase) > 0 {
+		carrierCount = IntersectCount(carrierBase, e.carrierList)
+	}
 
 	return Facets{
 		Areas:        areas,
 		Kinds:        kinds,
-		Megatheorems: IntersectCount(candidates, e.megaList),
-		Carriers:     IntersectCount(candidates, e.carrierList),
+		Megatheorems: megaCount,
+		Carriers:     carrierCount,
 	}
 }
 
