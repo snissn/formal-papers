@@ -11,29 +11,26 @@
       var KEY = "treedb-theme";
       var root = document.documentElement;
       var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
-      function getPref() {
+      function getStored() {
         try {
           var v = localStorage.getItem(KEY);
-          if (v === "light" || v === "dark" || v === "system") return v;
+          if (v === "light" || v === "dark") return v;
         } catch (_) {}
-        return "system";
+        return null;
       }
-      function resolve(pref) {
-        if (pref === "light" || pref === "dark") return pref;
+      function systemTheme() {
         return mq && mq.matches ? "dark" : "light";
       }
-      function apply(pref) {
-        var resolved = resolve(pref);
-        root.dataset.themePref = pref;
-        root.dataset.theme = resolved;
-        root.style.colorScheme = resolved;
+      function apply(theme) {
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
       }
-      apply(getPref());
+      apply(getStored() || systemTheme());
       if (mq && mq.addEventListener) {
         mq.addEventListener("change", function () {
-          if (root.dataset.themePref === "system") {
-            apply("system");
-            window.dispatchEvent(new CustomEvent("treedb-theme-change", { detail: { pref: "system", theme: root.dataset.theme } }));
+          if (!getStored()) {
+            apply(systemTheme());
+            window.dispatchEvent(new CustomEvent("treedb-theme-change", { detail: { theme: root.dataset.theme } }));
           }
         });
       }
@@ -73,11 +70,22 @@
           <span id="opfs-btn-label" class="tabular">OPFS Inspector</span>
         </button>
         <button id="resync-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Clear browser OPFS cache and re-download the latest TreeDB index pack">Re-sync</button>
-        <div class="theme-switcher" id="theme-switcher" role="group" aria-label="Color theme">
-          <button class="theme-btn" type="button" data-theme-option="system" aria-pressed="true" title="Follow system color scheme">System</button>
-          <button class="theme-btn" type="button" data-theme-option="light" aria-pressed="false" title="Use light theme">Light</button>
-          <button class="theme-btn" type="button" data-theme-option="dark" aria-pressed="false" title="Use dark theme">Dark</button>
-        </div>
+        <button id="theme-toggle-btn" class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" title="Switch to dark mode">
+          <svg class="theme-icon theme-icon--sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2"/>
+            <path d="M12 20v2"/>
+            <path d="m4.93 4.93 1.41 1.41"/>
+            <path d="m17.66 17.66 1.41 1.41"/>
+            <path d="M2 12h2"/>
+            <path d="M20 12h2"/>
+            <path d="m6.34 17.66-1.41 1.41"/>
+            <path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg class="theme-icon theme-icon--moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
       </div>
     </div>
   </header>

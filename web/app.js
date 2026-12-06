@@ -20,7 +20,7 @@
     headerReleaseLink: $("header-release-link"),
     statusPill: $("status-pill"),
     resyncBtn: $("resync-btn"),
-    themeSwitcher: $("theme-switcher"),
+    themeToggleBtn: $("theme-toggle-btn"),
     miniOpfsStrip: $("mini-opfs-strip"),
     miniOpfsDot: $("mini-opfs-dot"),
     miniPieceBar: $("mini-piece-bar"),
@@ -3252,22 +3252,23 @@
     }
   });
 
-  // --- Theme Switcher (System / Light / Dark, persisted in localStorage["treedb-theme"]) ---
+  // --- Theme Toggle (Sun / Moon, follows OS prefers-color-scheme by default) ---
   const THEME_STORAGE_KEY = "treedb-theme";
   const themeMediaQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
-  function resolveThemePref(pref) {
-    if (pref === "light" || pref === "dark") return pref;
+  function getSystemTheme() {
     return themeMediaQuery && themeMediaQuery.matches ? "dark" : "light";
   }
 
-  function syncThemeButtons(pref) {
-    if (!dom.themeSwitcher) return;
-    const btns = dom.themeSwitcher.querySelectorAll("[data-theme-option]");
-    for (const btn of btns) {
-      const opt = btn.getAttribute("data-theme-option");
-      btn.setAttribute("aria-pressed", opt === pref ? "true" : "false");
-    }
+  function getActiveTheme() {
+    return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  }
+
+  function syncThemeToggle(resolved) {
+    if (!dom.themeToggleBtn) return;
+    const label = resolved === "dark" ? "Switch to light mode" : "Switch to dark mode";
+    dom.themeToggleBtn.setAttribute("aria-label", label);
+    dom.themeToggleBtn.setAttribute("title", label);
   }
 
   function redrawThemeCanvases() {
@@ -3277,44 +3278,44 @@
     }
   }
 
-  function applyThemePref(pref, persist) {
-    const normalized = pref === "light" || pref === "dark" ? pref : "system";
-    const resolved = resolveThemePref(normalized);
-    document.documentElement.dataset.themePref = normalized;
+  function applyTheme(theme, persist) {
+    const resolved = theme === "dark" ? "dark" : "light";
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
     if (persist) {
       try {
-        localStorage.setItem(THEME_STORAGE_KEY, normalized);
+        if (resolved === getSystemTheme()) {
+          localStorage.removeItem(THEME_STORAGE_KEY);
+        } else {
+          localStorage.setItem(THEME_STORAGE_KEY, resolved);
+        }
       } catch (_) {}
     }
-    syncThemeButtons(normalized);
+    syncThemeToggle(resolved);
     redrawThemeCanvases();
   }
 
-  function initThemeSwitcher() {
-    const initialPref = document.documentElement.dataset.themePref || "system";
-    syncThemeButtons(initialPref);
-    if (dom.themeSwitcher) {
-      dom.themeSwitcher.addEventListener("click", e => {
-        const btn = e.target.closest("[data-theme-option]");
-        if (!btn) return;
-        const next = btn.getAttribute("data-theme-option") || "system";
-        applyThemePref(next, true);
+  function initThemeToggle() {
+    syncThemeToggle(getActiveTheme());
+    if (dom.themeToggleBtn) {
+      dom.themeToggleBtn.addEventListener("click", () => {
+        const next = getActiveTheme() === "dark" ? "light" : "dark";
+        applyTheme(next, true);
       });
     }
     window.addEventListener("treedb-theme-change", () => {
-      syncThemeButtons(document.documentElement.dataset.themePref || "system");
+      syncThemeToggle(getActiveTheme());
       redrawThemeCanvases();
     });
     window.addEventListener("storage", e => {
-      if (e.key === THEME_STORAGE_KEY) {
-        applyThemePref(e.newValue || "system", false);
+      if (e.key === THEME_STORAGE_KEY || e.key === null) {
+        const next = e.newValue === "light" || e.newValue === "dark" ? e.newValue : getSystemTheme();
+        applyTheme(next, false);
       }
     });
   }
 
-  initThemeSwitcher();
+  initThemeToggle();
 
   // --- Boot ---
   const initParams = new URLSearchParams(window.location.search);
