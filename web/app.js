@@ -20,6 +20,7 @@
     headerReleaseLink: $("header-release-link"),
     statusPill: $("status-pill"),
     resyncBtn: $("resync-btn"),
+    themeSwitcher: $("theme-switcher"),
     miniOpfsStrip: $("mini-opfs-strip"),
     miniOpfsDot: $("mini-opfs-dot"),
     miniPieceBar: $("mini-piece-bar"),
@@ -2298,9 +2299,23 @@
     updateMiniOpfsStrip();
   }
 
+  function getThemeCanvasColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const read = (name, fallback) => (cs.getPropertyValue(name) || "").trim() || fallback;
+    return {
+      bg: read("--bg", "#f7f7ea"),
+      bgSecondary: read("--bg-secondary", "#e8e8c2"),
+      accent: read("--accent", "#2d9e2c"),
+      accentSecondary: read("--accent-secondary", "#3435b4"),
+      rule: read("--rule", "rgba(11, 11, 11, 0.16)"),
+      ruleStrong: read("--rule-strong", "rgba(11, 11, 11, 0.35)")
+    };
+  }
+
   function drawMiniPieceBar() {
     const canvas = dom.miniPieceBar;
     if (!canvas) return;
+    const colors = getThemeCanvasColors();
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const cssWidth = Math.max(80, Math.floor(canvas.clientWidth || canvas.parentElement?.clientWidth || 240));
     const cssHeight = 14;
@@ -2316,8 +2331,8 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Base remote (unfetched) fill: #f7f7ea
-    ctx.fillStyle = "#f7f7ea";
+    // Base remote (unfetched) fill
+    ctx.fillStyle = colors.bg;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
 
     const cs = state.cacheStatus;
@@ -2328,7 +2343,7 @@
 
     if (cs.mode !== "lazy-range") {
       // Full-pack mode: 100% cached locally
-      ctx.fillStyle = "#2d9e2c";
+      ctx.fillStyle = colors.accent;
       ctx.fillRect(0, 0, cssWidth, cssHeight);
       ctx.restore();
       return;
@@ -2366,16 +2381,16 @@
           }
         }
         if (hasRecent) {
-          ctx.fillStyle = "#3435b4";
+          ctx.fillStyle = colors.accentSecondary;
           ctx.fillRect(cursorX + px, 0, 1, cssHeight);
         } else if (hasCached) {
-          ctx.fillStyle = "#2d9e2c";
+          ctx.fillStyle = colors.accent;
           ctx.fillRect(cursorX + px, 0, 1, cssHeight);
         }
       }
 
       if (sIdx > 0) {
-        ctx.fillStyle = "rgba(11, 11, 11, 0.35)";
+        ctx.fillStyle = colors.ruleStrong;
         ctx.fillRect(cursorX, 0, 1, cssHeight);
       }
       cursorX += segW;
@@ -2541,6 +2556,7 @@
   }
 
   function drawPieceCanvas(canvas, seg) {
+    const colors = getThemeCanvasColors();
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const cssWidth = Math.max(120, Math.floor(canvas.clientWidth || canvas.parentElement?.clientWidth || 640));
     const cssHeight = 22;
@@ -2557,7 +2573,7 @@
     ctx.scale(dpr, dpr);
 
     // Base remote (unfetched) fill
-    ctx.fillStyle = "#e8e8c2";
+    ctx.fillStyle = colors.bgSecondary;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
 
     const totalBlocks = Math.max(1, Number(seg.blocks) || 1);
@@ -2571,12 +2587,12 @@
         if (!isCached) continue;
         const x0 = Math.floor(b * colW);
         const x1 = Math.max(x0 + 1, Math.ceil((b + 1) * colW));
-        ctx.fillStyle = isRecent ? "#3435b4" : "#2d9e2c";
+        ctx.fillStyle = isRecent ? colors.accentSecondary : colors.accent;
         ctx.fillRect(x0, 0, x1 - x0, cssHeight);
       }
       // Subtle block dividers when blocks are visually wide enough
       if (totalBlocks <= 120 && colW >= 4) {
-        ctx.fillStyle = "rgba(11, 11, 11, 0.16)";
+        ctx.fillStyle = colors.rule;
         for (let b = 1; b < totalBlocks; b++) {
           const x = Math.round(b * colW);
           ctx.fillRect(x, 0, 1, cssHeight);
@@ -2599,10 +2615,10 @@
           }
         }
         if (hasRecent) {
-          ctx.fillStyle = "#3435b4";
+          ctx.fillStyle = colors.accentSecondary;
           ctx.fillRect(px, 0, 1, cssHeight);
         } else if (hasCached) {
-          ctx.fillStyle = "#2d9e2c";
+          ctx.fillStyle = colors.accent;
           ctx.fillRect(px, 0, 1, cssHeight);
         }
       }
@@ -3235,6 +3251,70 @@
       openInspector(state.hits[state.selectedIndex]);
     }
   });
+
+  // --- Theme Switcher (System / Light / Dark, persisted in localStorage["treedb-theme"]) ---
+  const THEME_STORAGE_KEY = "treedb-theme";
+  const themeMediaQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+  function resolveThemePref(pref) {
+    if (pref === "light" || pref === "dark") return pref;
+    return themeMediaQuery && themeMediaQuery.matches ? "dark" : "light";
+  }
+
+  function syncThemeButtons(pref) {
+    if (!dom.themeSwitcher) return;
+    const btns = dom.themeSwitcher.querySelectorAll("[data-theme-option]");
+    for (const btn of btns) {
+      const opt = btn.getAttribute("data-theme-option");
+      btn.setAttribute("aria-pressed", opt === pref ? "true" : "false");
+    }
+  }
+
+  function redrawThemeCanvases() {
+    drawMiniPieceBar();
+    if (state.opfsOpen && typeof renderOpfsSegments === "function") {
+      renderOpfsSegments();
+    }
+  }
+
+  function applyThemePref(pref, persist) {
+    const normalized = pref === "light" || pref === "dark" ? pref : "system";
+    const resolved = resolveThemePref(normalized);
+    document.documentElement.dataset.themePref = normalized;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, normalized);
+      } catch (_) {}
+    }
+    syncThemeButtons(normalized);
+    redrawThemeCanvases();
+  }
+
+  function initThemeSwitcher() {
+    const initialPref = document.documentElement.dataset.themePref || "system";
+    syncThemeButtons(initialPref);
+    if (dom.themeSwitcher) {
+      dom.themeSwitcher.addEventListener("click", e => {
+        const btn = e.target.closest("[data-theme-option]");
+        if (!btn) return;
+        const next = btn.getAttribute("data-theme-option") || "system";
+        applyThemePref(next, true);
+      });
+    }
+    window.addEventListener("treedb-theme-change", () => {
+      syncThemeButtons(document.documentElement.dataset.themePref || "system");
+      redrawThemeCanvases();
+    });
+    window.addEventListener("storage", e => {
+      if (e.key === THEME_STORAGE_KEY) {
+        applyThemePref(e.newValue || "system", false);
+      }
+    });
+  }
+
+  initThemeSwitcher();
 
   // --- Boot ---
   const initParams = new URLSearchParams(window.location.search);
