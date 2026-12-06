@@ -182,6 +182,7 @@ jobs:
           rm -rf "${SITE}"
           mkdir -p "${SITE}/release" "${SITE}/wasm"
           cp web/index.html web/styles.css web/app.js web/worker.js web/opfs.js web/favicon.svg "${SITE}/"
+          if [ -f web/CNAME ]; then cp web/CNAME "${SITE}/CNAME"; fi
           ln "${RUNNER_TEMP}/release/formal-papers-meta.tar.gz" "${SITE}/release/formal-papers-meta.tar.gz"
           ln "${RUNNER_TEMP}/release/manifest.json" "${SITE}/release/manifest.json"
           ln "${RUNNER_TEMP}/release/SHA256SUMS" "${SITE}/release/SHA256SUMS"
