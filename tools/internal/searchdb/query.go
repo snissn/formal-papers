@@ -35,6 +35,7 @@ type Engine struct {
 	megaSet      map[uint32]struct{}
 	carrierSet   map[uint32]struct{}
 	modRefsCache map[string][]leanparse.Ref
+	atlas        *AtlasData
 }
 
 // OpenEngine opens dir in read-only mode and initializes an Engine.
@@ -233,6 +234,16 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 			return emptyResult(start), nil
 		}
 		filterLists = append(filterLists, ids)
+		if q.Subarea != "" {
+			subIDs, err := e.loadPostings(KeySubarea(q.Area, q.Subarea))
+			if err != nil {
+				return SearchResult{}, err
+			}
+			if len(subIDs) == 0 {
+				return emptyResult(start), nil
+			}
+			filterLists = append(filterLists, subIDs)
+		}
 	}
 	if q.Kind != "" {
 		ids := e.kindLists[q.Kind]
@@ -598,7 +609,11 @@ func (e *Engine) hydrateDecls(ids []uint32, includeModRefs bool) ([]DeclRecord, 
 		if slot < 0 || slot >= len(blk) {
 			return nil, fmt.Errorf("decl id %d out of range for block %d (len=%d)", id, blockID, len(blk))
 		}
-		out = append(out, blk[slot])
+		rec := blk[slot]
+		if len(rec.Refs) > 0 {
+			populateRefPaperIDs(rec.Refs)
+		}
+		out = append(out, rec)
 	}
 	if includeModRefs {
 		if err := e.attachModRefs(out); err != nil {
@@ -640,6 +655,7 @@ func (e *Engine) getModRefs(module string) ([]leanparse.Ref, error) {
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return nil, fmt.Errorf("unmarshal modrefs %s: %w", module, err)
 		}
+		populateRefPaperIDs(decoded)
 	}
 	e.mu.Lock()
 	e.modRefsCache[module] = decoded
@@ -665,6 +681,284 @@ func (e *Engine) Module(module string) (ModuleResult, error) {
 		Module: module,
 		File:   file,
 		Decls:  decls,
+	}, nil
+}
+
+// Atlas reads and caches meta:atlas containing all mathematical areas,
+// subarea summaries, and featured landmark megatheorems.
+func (e *Engine) Atlas() (*AtlasData, error) {
+	e.mu.RLock()
+	if e.atlas != nil {
+		atlas := e.atlas
+		e.mu.RUnlock()
+		return atlas, nil
+	}
+	e.mu.RUnlock()
+
+	raw, err := e.db.Get(KeyAtlas)
+	if err != nil {
+		return nil, fmt.Errorf("read meta:atlas: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("missing meta:atlas in TreeDB")
+	}
+	var atlas AtlasData
+	if err := json.Unmarshal(raw, &atlas); err != nil {
+		return nil, fmt.Errorf("parse meta:atlas: %w", err)
+	}
+	if atlas.Areas == nil {
+		atlas.Areas = []AreaAtlasEntry{}
+	}
+	if atlas.Featured == nil {
+		atlas.Featured = []DeclRecord{}
+	}
+	for i := range atlas.Featured {
+		if len(atlas.Featured[i].Refs) > 0 {
+			populateRefPaperIDs(atlas.Featured[i].Refs)
+		}
+	}
+
+	e.mu.Lock()
+	e.atlas = &atlas
+	e.mu.Unlock()
+	return &atlas, nil
+}
+
+// AreaDetail returns area metadata, top cited papers (optionally filtered to
+// subarea), and up to 24 landmark megatheorems (falling back to carriers/defs
+// when an area/subarea has 0 megatheorems).
+func (e *Engine) AreaDetail(area string, subarea string) (*AreaDetailResult, error) {
+	start := time.Now()
+	if area == "" {
+		return nil, errors.New("area is required")
+	}
+	atlas, err := e.Atlas()
+	if err != nil {
+		return nil, err
+	}
+	var areaEntry AreaAtlasEntry
+	found := false
+	for _, a := range atlas.Areas {
+		if a.Name == area {
+			areaEntry = a
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("unknown area %q", area)
+	}
+
+	var papers []PaperSummary
+	rawPapers, err := e.db.Get(KeyAreaPapers(area))
+	if err != nil {
+		return nil, fmt.Errorf("read area_papers %s: %w", area, err)
+	}
+	if len(rawPapers) > 0 {
+		if err := json.Unmarshal(rawPapers, &papers); err != nil {
+			return nil, fmt.Errorf("parse area_papers %s: %w", area, err)
+		}
+	}
+	if subarea != "" && len(papers) > 0 {
+		filtered := make([]PaperSummary, 0, len(papers))
+		for _, p := range papers {
+			for _, s := range p.Subareas {
+				if s == subarea {
+					filtered = append(filtered, p)
+					break
+				}
+			}
+		}
+		papers = filtered
+	}
+	if papers == nil {
+		papers = []PaperSummary{}
+	}
+
+	if err := e.ensureFacets(); err != nil {
+		return nil, err
+	}
+	scopeIDs := e.areaLists[area]
+	if subarea != "" {
+		subIDs, err := e.loadPostings(KeySubarea(area, subarea))
+		if err != nil {
+			return nil, err
+		}
+		scopeIDs = IntersectPostings(scopeIDs, subIDs)
+	}
+
+	const maxLandmarks = 24
+	landmarkIDs := IntersectPostings(e.megaList, scopeIDs)
+	if len(landmarkIDs) == 0 {
+		landmarkIDs = IntersectPostings(e.carrierList, scopeIDs)
+	}
+	if len(landmarkIDs) == 0 {
+		landmarkIDs = IntersectPostings(e.kindLists["def"], scopeIDs)
+	}
+	if len(landmarkIDs) == 0 {
+		landmarkIDs = scopeIDs
+	}
+	if len(landmarkIDs) > maxLandmarks {
+		landmarkIDs = landmarkIDs[:maxLandmarks]
+	}
+	landmarks, err := e.hydrateDecls(landmarkIDs, true)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AreaDetailResult{
+		Area:      areaEntry,
+		Papers:    papers,
+		Landmarks: landmarks,
+		ElapsedMS: elapsedMs(start),
+	}, nil
+}
+
+// PaperDetail returns metadata and hydrated declarations for a cited paper,
+// sorted with megatheorems first, then structures/classes/inductives, then
+// defs/theorems.
+func (e *Engine) PaperDetail(paperID string, limit int) (*PaperDetailResult, error) {
+	start := time.Now()
+	if paperID == "" {
+		return nil, errors.New("paper id is required")
+	}
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 120 {
+		limit = 120
+	}
+
+	metaRaw, err := e.db.Get(KeyPaperMeta(paperID))
+	if err != nil {
+		return nil, fmt.Errorf("read paper_meta %s: %w", paperID, err)
+	}
+	if len(metaRaw) == 0 {
+		return nil, fmt.Errorf("paper %q not found", paperID)
+	}
+	var paper PaperSummary
+	if err := json.Unmarshal(metaRaw, &paper); err != nil {
+		return nil, fmt.Errorf("parse paper_meta %s: %w", paperID, err)
+	}
+
+	ids, err := e.loadPostings(KeyPaperDecls(paperID))
+	if err != nil {
+		return nil, fmt.Errorf("read paper_decls %s: %w", paperID, err)
+	}
+	if err := e.ensureFacets(); err != nil {
+		return nil, err
+	}
+
+	selectedIDs := ids
+	if len(selectedIDs) > limit {
+		// Pre-rank on uint32 sets (megatheorems, then carriers, then others)
+		// before hydrating so we avoid reading unnecessary blocks.
+		type rankedID struct {
+			id   uint32
+			rank int
+		}
+		ranked := make([]rankedID, len(ids))
+		for i, id := range ids {
+			r := 2
+			if _, ok := e.megaSet[id]; ok {
+				r = 0
+			} else if _, ok := e.carrierSet[id]; ok {
+				r = 1
+			}
+			ranked[i] = rankedID{id: id, rank: r}
+		}
+		sort.Slice(ranked, func(i, j int) bool {
+			if ranked[i].rank != ranked[j].rank {
+				return ranked[i].rank < ranked[j].rank
+			}
+			return ranked[i].id < ranked[j].id
+		})
+		capN := min(len(ranked), max(limit, 120))
+		selectedIDs = make([]uint32, capN)
+		for i := 0; i < capN; i++ {
+			selectedIDs[i] = ranked[i].id
+		}
+	}
+
+	decls, err := e.hydrateDecls(selectedIDs, true)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(decls, func(i, j int) bool {
+		ri := paperDeclRank(decls[i])
+		rj := paperDeclRank(decls[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return decls[i].ID < decls[j].ID
+	})
+	if len(decls) > limit {
+		decls = decls[:limit]
+	}
+
+	total := paper.Decls
+	if len(ids) > total {
+		total = len(ids)
+	}
+	return &PaperDetailResult{
+		Paper:     paper,
+		Decls:     decls,
+		Total:     total,
+		ElapsedMS: elapsedMs(start),
+	}, nil
+}
+
+func paperDeclRank(d DeclRecord) int {
+	if d.Mega || d.Kind == "megatheorem" {
+		return 0
+	}
+	switch d.Kind {
+	case "structure", "class", "inductive":
+		return 1
+	case "def", "abbrev":
+		return 2
+	case "theorem", "lemma":
+		return 3
+	default:
+		return 4
+	}
+}
+
+// RandomMega picks a deterministic (or time-seeded when seed == 0) megatheorem
+// across the corpus or within a specific area.
+func (e *Engine) RandomMega(area string, seed uint64) (*RandomMegaResult, error) {
+	start := time.Now()
+	if err := e.ensureFacets(); err != nil {
+		return nil, err
+	}
+	pool := e.megaList
+	if area != "" {
+		pool = IntersectPostings(e.megaList, e.areaLists[area])
+	}
+	if len(pool) == 0 {
+		return &RandomMegaResult{
+			Decl:       nil,
+			TotalMegas: 0,
+			ElapsedMS:  elapsedMs(start),
+		}, nil
+	}
+	if seed == 0 {
+		seed = uint64(time.Now().UnixNano())
+	}
+	idx := int(seed % uint64(len(pool)))
+	recs, err := e.hydrateDecls([]uint32{pool[idx]}, true)
+	if err != nil {
+		return nil, err
+	}
+	var decl *DeclRecord
+	if len(recs) > 0 {
+		d := recs[0]
+		decl = &d
+	}
+	return &RandomMegaResult{
+		Decl:       decl,
+		TotalMegas: len(pool),
+		ElapsedMS:  elapsedMs(start),
 	}, nil
 }
 

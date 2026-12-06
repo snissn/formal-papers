@@ -11,11 +11,14 @@ import (
 // scripts/canonical_l2_taxonomy.json when available.
 type Taxonomy struct {
 	canonicalAreas    map[string]bool
+	areaDescriptions  map[string]string
 	legacyL2Redirects map[string][2]string
 }
 
 type taxonomyFile struct {
-	Areas             map[string]json.RawMessage `json:"areas"`
+	Areas map[string]struct {
+		Description string `json:"description"`
+	} `json:"areas"`
 	LegacyL2Redirects map[string]struct {
 		Target string `json:"target"`
 	} `json:"legacy_l2_redirects"`
@@ -27,6 +30,7 @@ type taxonomyFile struct {
 func LoadTaxonomy(repoRoot string) (*Taxonomy, error) {
 	t := &Taxonomy{
 		canonicalAreas:    make(map[string]bool),
+		areaDescriptions:  make(map[string]string),
 		legacyL2Redirects: make(map[string][2]string),
 	}
 	path := filepath.Join(repoRoot, "scripts", "canonical_l2_taxonomy.json")
@@ -41,8 +45,11 @@ func LoadTaxonomy(repoRoot string) (*Taxonomy, error) {
 	if err := json.Unmarshal(data, &tf); err != nil {
 		return nil, err
 	}
-	for area := range tf.Areas {
+	for area, info := range tf.Areas {
 		t.canonicalAreas[area] = true
+		if desc := strings.TrimSpace(info.Description); desc != "" {
+			t.areaDescriptions[area] = desc
+		}
 	}
 	for src, redir := range tf.LegacyL2Redirects {
 		target := strings.TrimSpace(redir.Target)
@@ -77,4 +84,13 @@ func (t *Taxonomy) NormalizeAreaSubarea(relSlashPath string) (area, subarea stri
 		}
 	}
 	return area, subarea
+}
+
+// AreaDescription returns the canonical description string for area from
+// scripts/canonical_l2_taxonomy.json, or "" if unavailable.
+func (t *Taxonomy) AreaDescription(area string) string {
+	if t == nil {
+		return ""
+	}
+	return t.areaDescriptions[area]
 }

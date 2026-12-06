@@ -16,6 +16,7 @@ const (
 
 // Ref is a compact bibliographic reference attached to a declaration or module.
 type Ref struct {
+	PaperID string `json:"paper_id,omitempty"`
 	Title   string `json:"title,omitempty"`
 	Authors string `json:"authors,omitempty"`
 	Year    int    `json:"year,omitempty"`

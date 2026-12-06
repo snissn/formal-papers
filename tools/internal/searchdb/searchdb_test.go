@@ -533,3 +533,283 @@ func TestRemoteValueLogLazyOpenAndSearch(t *testing.T) {
 	}
 	t.Logf("lazy remote ReadAt calls=%d bytes=%d", readCalls.Load(), readBytes.Load())
 }
+
+func TestAtlasAreaPapersAndRandomMega(t *testing.T) {
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{
+  "schema_version": 1,
+  "areas": {
+    "Algebra": {"description": "Lie algebras, quantum groups, and commutative rings."},
+    "Topology": {"description": "Metric and general topological spaces."}
+  },
+  "legacy_l2_redirects": {
+    "Topology/BMetricSpace": {"target": "Topology/MetricSpace", "reason": "test"}
+  }
+}`)
+
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", `module
+namespace PaperLib.Algebra.Lie
+
+/-- Drinfeld's coboundary criterion for semisimple Lie algebras. -/
+theorem isCoboundary_of_isKilling (R L : Type*) : True := trivial
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+/-- Helper definition for the Lie bracket. -/
+def lieBracketHelper (x : Nat) : Nat := x
+
+/-- Kac-Roan-Wakimoto minimal quantum Hamiltonian reduction. -/
+megatheorem kac_roan_wakimoto_minimal_qhr (x : Nat) : x = x
+
+end PaperLib.Algebra.Lie
+`)
+
+	mustWrite("PaperLib/Algebra/Ring/Noetherian.lean", `module
+namespace PaperLib.Algebra.Ring
+
+/-- Hilbert basis theorem for polynomial rings. -/
+megatheorem hilbert_basis_thm (x : Nat) : x = x
+
+/-- A Noetherian ring predicate. -/
+class IsNoetherian (R : Type*) where
+  acc : True
+
+end PaperLib.Algebra.Ring
+`)
+
+	mustWrite("PaperLib/Topology/BMetricSpace/Complete.lean", `module
+namespace PaperLib.Topology.MetricSpace
+
+/-- A complete metric space carrier. -/
+class CompleteSpace (X : Type*) where
+  complete : True
+
+/-- Banach fixed point theorem. -/
+lemma banach_fixed_point (X : Type*) : True := trivial
+
+end PaperLib.Topology.MetricSpace
+`)
+
+	// Module-level citation on Bialgebra.lean so theorem, structure, def, and megatheorem all link to Drinfeld (1987).
+	mustWrite("annotations/PaperLib/Algebra/Lie/Bialgebra.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Algebra.Lie.Bialgebra"}}],"subject":[{"uri":"https://doi.org/10.1007/drinfeld","citation":{"title":"Quantum Groups and Lie Bialgebras","author":[{"family":"Drinfeld","given":"V."}],"issued":{"date-parts":[[1987]]},"DOI":"10.1007/drinfeld"}}]}
+`)
+	// Module-level citation on Noetherian.lean.
+	mustWrite("annotations/PaperLib/Algebra/Ring/Noetherian.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Algebra.Ring.Noetherian"}}],"subject":[{"uri":"https://doi.org/10.1007/hilbert","citation":{"title":"Ueber die Theorie der algebraischen Formen","author":[{"family":"Hilbert","given":"D."}],"issued":{"date-parts":[[1890]]},"DOI":"10.1007/hilbert"}}]}
+`)
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	outDir := filepath.Join(t.TempDir(), "out")
+	manifest, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "atlas123",
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	packed, err := PackDir(workDir, outDir, manifest, DefaultMaxPackMB)
+	if err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+
+	// Open local engine.
+	fullUnpackDir := filepath.Join(t.TempDir(), "full_unpacked")
+	if err := UnpackTarGz(filepath.Join(outDir, DefaultPackFileName), fullUnpackDir, DefaultMaxPackMB); err != nil {
+		t.Fatalf("UnpackTarGz(full): %v", err)
+	}
+	localEng, err := OpenEngine(fullUnpackDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = localEng.Close() }()
+
+	// Open remote lazy-range engine.
+	metaUnpackDir := filepath.Join(t.TempDir(), "meta_unpacked")
+	if err := UnpackTarGz(filepath.Join(outDir, DefaultMetaFileName), metaUnpackDir, DefaultMaxPackMB); err != nil {
+		t.Fatalf("UnpackTarGz(meta): %v", err)
+	}
+	var readCalls, readBytes atomic.Int64
+	remoteSegs := make([]treedb.RemoteValueLogSegment, 0, len(packed.RemoteSegments))
+	for _, seg := range packed.RemoteSegments {
+		segDiskPath := filepath.Join(outDir, "segments", filepath.FromSlash(seg.Path))
+		f, err := os.Open(segDiskPath)
+		if err != nil {
+			t.Fatalf("open remote segment: %v", err)
+		}
+		r := &countingReaderAt{f: f, calls: &readCalls, bytes: &readBytes}
+		remoteSegs = append(remoteSegs, treedb.RemoteValueLogSegment{
+			Path:   seg.Path,
+			Size:   seg.Size,
+			Reader: r,
+			Closer: r,
+		})
+	}
+	remoteEng, err := OpenEngineReadOnlyRemote(metaUnpackDir, remoteSegs)
+	if err != nil {
+		t.Fatalf("OpenEngineReadOnlyRemote: %v", err)
+	}
+	defer func() { _ = remoteEng.Close() }()
+
+	verify := func(label string, eng *Engine) (*AtlasData, *AreaDetailResult, *AreaDetailResult, *AreaDetailResult, *PaperDetailResult, *RandomMegaResult, SearchResult) {
+		t.Helper()
+
+		atlas, err := eng.Atlas()
+		if err != nil {
+			t.Fatalf("%s Atlas: %v", label, err)
+		}
+		if len(atlas.Areas) != 2 {
+			t.Fatalf("%s expected 2 atlas areas, got %d", label, len(atlas.Areas))
+		}
+		alg := atlas.Areas[0]
+		if alg.Name != "Algebra" || alg.Description != "Lie algebras, quantum groups, and commutative rings." {
+			t.Fatalf("%s unexpected Algebra atlas entry: %+v", label, alg)
+		}
+		if alg.Files != 2 || alg.Decls != 6 || alg.Megatheorems != 2 || alg.Papers != 2 {
+			t.Fatalf("%s unexpected Algebra counts: %+v", label, alg)
+		}
+		if len(alg.Subareas) != 2 || alg.Subareas[0].Name != "Lie" || alg.Subareas[0].Decls != 4 || alg.Subareas[0].Megatheorems != 1 || alg.Subareas[0].Papers != 1 {
+			t.Fatalf("%s unexpected Algebra subareas: %+v", label, alg.Subareas)
+		}
+		if len(atlas.Featured) != 2 {
+			t.Fatalf("%s expected 2 featured megatheorems, got %d", label, len(atlas.Featured))
+		}
+		if len(atlas.Featured[0].Refs) == 0 || atlas.Featured[0].Refs[0].PaperID == "" {
+			t.Fatalf("%s expected PaperID on featured ref: %+v", label, atlas.Featured[0].Refs)
+		}
+
+		// AreaDetail for Algebra (all subareas).
+		algDetail, err := eng.AreaDetail("Algebra", "")
+		if err != nil {
+			t.Fatalf("%s AreaDetail(Algebra): %v", label, err)
+		}
+		if len(algDetail.Papers) != 2 {
+			t.Fatalf("%s expected 2 Algebra papers, got %d", label, len(algDetail.Papers))
+		}
+		if algDetail.Papers[0].Authors != "Drinfeld" || algDetail.Papers[0].Decls != 4 || algDetail.Papers[0].Megatheorems != 1 {
+			t.Fatalf("%s expected Drinfeld ranked first in Algebra papers, got %+v", label, algDetail.Papers)
+		}
+		if len(algDetail.Landmarks) != 2 {
+			t.Fatalf("%s expected 2 Algebra landmark megatheorems, got %d", label, len(algDetail.Landmarks))
+		}
+		if len(algDetail.Landmarks[0].Refs) == 0 || algDetail.Landmarks[0].Refs[0].PaperID == "" {
+			t.Fatalf("%s expected hydrated modrefs with PaperID on landmark: %+v", label, algDetail.Landmarks[0])
+		}
+
+		// AreaDetail for Algebra/Lie subarea filter.
+		lieDetail, err := eng.AreaDetail("Algebra", "Lie")
+		if err != nil {
+			t.Fatalf("%s AreaDetail(Algebra, Lie): %v", label, err)
+		}
+		if len(lieDetail.Papers) != 1 || lieDetail.Papers[0].Authors != "Drinfeld" {
+			t.Fatalf("%s expected 1 Drinfeld paper for Algebra/Lie, got %+v", label, lieDetail.Papers)
+		}
+		if len(lieDetail.Landmarks) != 1 || lieDetail.Landmarks[0].Short != "kac_roan_wakimoto_minimal_qhr" {
+			t.Fatalf("%s expected 1 Lie megatheorem landmark, got %+v", label, lieDetail.Landmarks)
+		}
+
+		// AreaDetail for Topology (0 megatheorems -> falls back to carriers).
+		topoDetail, err := eng.AreaDetail("Topology", "")
+		if err != nil {
+			t.Fatalf("%s AreaDetail(Topology): %v", label, err)
+		}
+		if len(topoDetail.Landmarks) != 1 || topoDetail.Landmarks[0].Short != "CompleteSpace" {
+			t.Fatalf("%s expected carrier fallback for Topology landmarks, got %+v", label, topoDetail.Landmarks)
+		}
+
+		// PaperDetail for Drinfeld paper (sorted: megatheorem -> structure -> def -> theorem).
+		drinfeldID := algDetail.Papers[0].ID
+		paperDetail, err := eng.PaperDetail(drinfeldID, 20)
+		if err != nil {
+			t.Fatalf("%s PaperDetail(%s): %v", label, drinfeldID, err)
+		}
+		if paperDetail.Total != 4 || len(paperDetail.Decls) != 4 {
+			t.Fatalf("%s expected 4 decls for Drinfeld paper, got total=%d len=%d", label, paperDetail.Total, len(paperDetail.Decls))
+		}
+		wantOrder := []string{
+			"kac_roan_wakimoto_minimal_qhr",
+			"LieBialgebra",
+			"lieBracketHelper",
+			"isCoboundary_of_isKilling",
+		}
+		for i, wantShort := range wantOrder {
+			if paperDetail.Decls[i].Short != wantShort {
+				t.Fatalf("%s PaperDetail decl[%d]=%q, want %q (full order: %+v)", label, i, paperDetail.Decls[i].Short, wantShort, paperDetail.Decls)
+			}
+		}
+
+		// RandomMega deterministic pick with modrefs merged.
+		rnd, err := eng.RandomMega("", 42)
+		if err != nil {
+			t.Fatalf("%s RandomMega: %v", label, err)
+		}
+		if rnd.TotalMegas != 2 || rnd.Decl == nil || !rnd.Decl.Mega {
+			t.Fatalf("%s unexpected RandomMega result: %+v", label, rnd)
+		}
+		if len(rnd.Decl.Refs) == 0 || rnd.Decl.Refs[0].PaperID == "" {
+			t.Fatalf("%s expected modrefs with PaperID on RandomMega decl: %+v", label, rnd.Decl)
+		}
+
+		// Search with Subarea filter.
+		subSearch, err := eng.Search(SearchQuery{Area: "Algebra", Subarea: "Ring", Limit: 10})
+		if err != nil {
+			t.Fatalf("%s Search(Area=Algebra, Subarea=Ring): %v", label, err)
+		}
+		if subSearch.Total != 2 || len(subSearch.Hits) != 2 {
+			t.Fatalf("%s expected 2 hits in Algebra/Ring, got total=%d hits=%d", label, subSearch.Total, len(subSearch.Hits))
+		}
+		for _, h := range subSearch.Hits {
+			if h.Subarea != "Ring" {
+				t.Fatalf("%s expected Subarea=Ring, got %+v", label, h)
+			}
+		}
+
+		return atlas, algDetail, lieDetail, topoDetail, paperDetail, rnd, subSearch
+	}
+
+	lAtlas, lAlg, lLie, lTopo, lPaper, lRnd, lSub := verify("local", localEng)
+	rAtlas, rAlg, rLie, rTopo, rPaper, rRnd, rSub := verify("remote", remoteEng)
+
+	if !reflect.DeepEqual(lAtlas, rAtlas) {
+		t.Fatalf("Atlas parity mismatch:\nlocal=%+v\nremote=%+v", lAtlas, rAtlas)
+	}
+	lAlg.ElapsedMS, rAlg.ElapsedMS = 0, 0
+	if !reflect.DeepEqual(lAlg, rAlg) {
+		t.Fatalf("AreaDetail(Algebra) parity mismatch:\nlocal=%+v\nremote=%+v", lAlg, rAlg)
+	}
+	lLie.ElapsedMS, rLie.ElapsedMS = 0, 0
+	if !reflect.DeepEqual(lLie, rLie) {
+		t.Fatalf("AreaDetail(Algebra, Lie) parity mismatch:\nlocal=%+v\nremote=%+v", lLie, rLie)
+	}
+	lTopo.ElapsedMS, rTopo.ElapsedMS = 0, 0
+	if !reflect.DeepEqual(lTopo, rTopo) {
+		t.Fatalf("AreaDetail(Topology) parity mismatch:\nlocal=%+v\nremote=%+v", lTopo, rTopo)
+	}
+	lPaper.ElapsedMS, rPaper.ElapsedMS = 0, 0
+	if !reflect.DeepEqual(lPaper, rPaper) {
+		t.Fatalf("PaperDetail parity mismatch:\nlocal=%+v\nremote=%+v", lPaper, rPaper)
+	}
+	lRnd.ElapsedMS, rRnd.ElapsedMS = 0, 0
+	if !reflect.DeepEqual(lRnd, rRnd) {
+		t.Fatalf("RandomMega parity mismatch:\nlocal=%+v\nremote=%+v", lRnd, rRnd)
+	}
+	lSub.ElapsedMs, rSub.ElapsedMs = 0, 0
+	if !reflect.DeepEqual(lSub, rSub) {
+		t.Fatalf("Search(Subarea) parity mismatch:\nlocal=%+v\nremote=%+v", lSub, rSub)
+	}
+}
