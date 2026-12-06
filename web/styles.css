@@ -273,43 +273,43 @@ a {
   flex-wrap: wrap;
 }
 
-/* Tactile 3-way Theme Switcher */
-.theme-switcher {
+/* Tactile Theme Toggle Button (Sun / Moon) */
+.theme-toggle {
   display: inline-flex;
-  align-items: stretch;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 2px solid var(--border-ink);
   box-shadow: 2px 2px 0 var(--shadow-ink);
   background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
   flex-shrink: 0;
 }
 
-.theme-btn {
-  appearance: none;
-  border: 0;
-  border-right: 1.5px solid var(--border-ink);
-  background: transparent;
-  color: var(--text-muted);
-  font-family: "Source Sans Pro", var(--sans);
-  font-size: 0.78rem;
-  font-weight: 700;
-  line-height: 1.2;
-  padding: 0.3rem 0.52rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.theme-btn:last-child {
-  border-right: 0;
-}
-
-.theme-btn:hover:not([aria-pressed="true"]) {
+.theme-toggle:hover {
   background: var(--bg-secondary);
-  color: var(--text);
 }
 
-.theme-btn[aria-pressed="true"] {
-  background: var(--text);
-  color: var(--bg);
+.theme-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.theme-icon--sun {
+  display: none;
+}
+
+:root[data-theme="dark"] .theme-icon--sun {
+  display: block;
+}
+
+:root[data-theme="dark"] .theme-icon--moon {
+  display: none;
 }
 
 .status-pill {
