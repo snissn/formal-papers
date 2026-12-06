@@ -10,7 +10,7 @@ import (
 	"syscall/js"
 
 	"github.com/snissn/formal-papers/tools/internal/searchdb"
-	treedb "github.com/snissn/gomap/TreeDB"
+	"github.com/snissn/gomap/TreeDB/readonly"
 )
 
 type request struct {
@@ -170,7 +170,7 @@ func (r *jsRemoteReaderAt) Close() error {
 	return nil
 }
 
-func parseRemoteSegments(a js.Value) ([]treedb.RemoteValueLogSegment, error) {
+func parseRemoteSegments(a js.Value) ([]readonly.RemoteSegment, error) {
 	raw := a.Get("remoteSegments")
 	if raw.IsUndefined() || raw.IsNull() {
 		return nil, nil
@@ -182,7 +182,7 @@ func parseRemoteSegments(a js.Value) ([]treedb.RemoteValueLogSegment, error) {
 	if length == 0 {
 		return nil, nil
 	}
-	segs := make([]treedb.RemoteValueLogSegment, 0, length)
+	segs := make([]readonly.RemoteSegment, 0, length)
 	for i := 0; i < length; i++ {
 		item := raw.Index(i)
 		if item.Type() != js.TypeObject || item.IsNull() {
@@ -201,7 +201,7 @@ func parseRemoteSegments(a js.Value) ([]treedb.RemoteValueLogSegment, error) {
 			return nil, fmt.Errorf("remoteSegments[%d].size must be non-negative", i)
 		}
 		r := &jsRemoteReaderAt{path: p, size: sz}
-		segs = append(segs, treedb.RemoteValueLogSegment{
+		segs = append(segs, readonly.RemoteSegment{
 			Path:   p,
 			Size:   sz,
 			Reader: r,

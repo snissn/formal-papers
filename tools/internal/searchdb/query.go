@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/snissn/formal-papers/tools/internal/leanparse"
-	treedb "github.com/snissn/gomap/TreeDB"
+	"github.com/snissn/gomap/TreeDB/iterator"
 )
 
 const (
@@ -20,10 +20,18 @@ const (
 	maxRankHydrate           = 250
 )
 
+// ReadStore is the minimal read-only TreeDB surface needed by Engine.
+// Both *readonly.DB and *treedb.DB implement it.
+type ReadStore interface {
+	Get(key []byte) ([]byte, error)
+	Iterator(start, end []byte) (iterator.Iterator, error)
+	Close() error
+}
+
 // Engine executes fast posting-list queries and facet aggregations against a
 // read-only TreeDB search index.
 type Engine struct {
-	db       *treedb.DB
+	db       ReadStore
 	manifest Manifest
 
 	mu           sync.RWMutex
@@ -52,8 +60,8 @@ func OpenEngine(dir string) (*Engine, error) {
 	return eng, nil
 }
 
-// NewEngine wraps an already-open *treedb.DB and reads meta:manifest.
-func NewEngine(db *treedb.DB) (*Engine, error) {
+// NewEngine wraps an already-open ReadStore (such as *readonly.DB) and reads meta:manifest.
+func NewEngine(db ReadStore) (*Engine, error) {
 	if db == nil {
 		return nil, errors.New("nil treedb")
 	}

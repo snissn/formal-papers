@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	treedb "github.com/snissn/gomap/TreeDB"
+	"github.com/snissn/gomap/TreeDB/readonly"
 )
 
 func createSampleRepo(t *testing.T) string {
@@ -464,7 +464,7 @@ func TestRemoteValueLogLazyOpenAndSearch(t *testing.T) {
 	// Open meta-only dir with counting io.ReaderAt remote segments.
 	var readCalls atomic.Int64
 	var readBytes atomic.Int64
-	remoteSegs := make([]treedb.RemoteValueLogSegment, 0, len(packed.RemoteSegments))
+	remoteSegs := make([]readonly.RemoteSegment, 0, len(packed.RemoteSegments))
 	for _, seg := range packed.RemoteSegments {
 		segDiskPath := filepath.Join(outDir, "segments", filepath.FromSlash(seg.Path))
 		f, err := os.Open(segDiskPath)
@@ -474,7 +474,7 @@ func TestRemoteValueLogLazyOpenAndSearch(t *testing.T) {
 		r := &countingReaderAt{f: f, calls: &readCalls, bytes: &readBytes}
 		var _ io.ReaderAt = r
 		var _ io.Closer = r
-		remoteSegs = append(remoteSegs, treedb.RemoteValueLogSegment{
+		remoteSegs = append(remoteSegs, readonly.RemoteSegment{
 			Path:   seg.Path,
 			Size:   seg.Size,
 			Reader: r,
@@ -645,7 +645,7 @@ end PaperLib.Topology.MetricSpace
 		t.Fatalf("UnpackTarGz(meta): %v", err)
 	}
 	var readCalls, readBytes atomic.Int64
-	remoteSegs := make([]treedb.RemoteValueLogSegment, 0, len(packed.RemoteSegments))
+	remoteSegs := make([]readonly.RemoteSegment, 0, len(packed.RemoteSegments))
 	for _, seg := range packed.RemoteSegments {
 		segDiskPath := filepath.Join(outDir, "segments", filepath.FromSlash(seg.Path))
 		f, err := os.Open(segDiskPath)
@@ -653,7 +653,7 @@ end PaperLib.Topology.MetricSpace
 			t.Fatalf("open remote segment: %v", err)
 		}
 		r := &countingReaderAt{f: f, calls: &readCalls, bytes: &readBytes}
-		remoteSegs = append(remoteSegs, treedb.RemoteValueLogSegment{
+		remoteSegs = append(remoteSegs, readonly.RemoteSegment{
 			Path:   seg.Path,
 			Size:   seg.Size,
 			Reader: r,
