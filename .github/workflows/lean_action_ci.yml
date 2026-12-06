@@ -18,10 +18,26 @@ on:
   push:
     branches:
       - merge
+    paths-ignore:
+      - 'web/**'
+      - 'tools/**'
+      - 'cloudflare/**'
+      - 'docs/**'
+      - '*.md'
+      - '**/*.md'
+      - '.github/workflows/treedb-index.yml'
   pull_request:
     branches:
       - main
       - merge
+    paths-ignore:
+      - 'web/**'
+      - 'tools/**'
+      - 'cloudflare/**'
+      - 'docs/**'
+      - '*.md'
+      - '**/*.md'
+      - '.github/workflows/treedb-index.yml'
   workflow_dispatch:
 
 concurrency:
