@@ -6,9 +6,39 @@
   <title>Formal Papers &amp; PaperLib Search — Powered by TreeDB WASM</title>
   <meta name="description" content="Instant zero-server search across Lean 4 declarations, megatheorems, carriers, and literature citations in snissn/formal-papers &amp; PaperLib, powered by TreeDB WASM + OPFS.">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&display=swap">
+  <script>
+    (function () {
+      var KEY = "treedb-theme";
+      var root = document.documentElement;
+      var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+      function getPref() {
+        try {
+          var v = localStorage.getItem(KEY);
+          if (v === "light" || v === "dark" || v === "system") return v;
+        } catch (_) {}
+        return "system";
+      }
+      function resolve(pref) {
+        if (pref === "light" || pref === "dark") return pref;
+        return mq && mq.matches ? "dark" : "light";
+      }
+      function apply(pref) {
+        var resolved = resolve(pref);
+        root.dataset.themePref = pref;
+        root.dataset.theme = resolved;
+        root.style.colorScheme = resolved;
+      }
+      apply(getPref());
+      if (mq && mq.addEventListener) {
+        mq.addEventListener("change", function () {
+          if (root.dataset.themePref === "system") {
+            apply("system");
+            window.dispatchEvent(new CustomEvent("treedb-theme-change", { detail: { pref: "system", theme: root.dataset.theme } }));
+          }
+        });
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="./styles.css">
   <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-K5V8HL2L"></script>
   <script>
@@ -22,23 +52,9 @@
     <div class="rail header-inner">
       <div class="brand-group">
         <a class="brand" href="https://treedb.dev" aria-label="TreeDB home">
-          <svg class="brand-icon" width="32" height="32" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-            <path d="M14 53C18.5 56 24.8 57.2 32 57.2C39.2 57.2 45.5 56 50 53" class="mk-trunk" stroke-width="4.4" stroke-linecap="round"/>
-            <path d="M19 59C22.6 60.8 27 61.5 32 61.5C37 61.5 41.4 60.8 45 59" class="mk-branch" stroke-width="3.2" stroke-linecap="round"/>
-            <path d="M32 53V22" class="mk-trunk" stroke-width="4.4" stroke-linecap="round"/>
-            <path d="M32 44C32 37.5 15.5 39 14.5 34" class="mk-branch" stroke-width="3.8" stroke-linecap="round"/>
-            <path d="M32 44C32 37.5 48.5 39 49.5 34" class="mk-branch" stroke-width="3.8" stroke-linecap="round"/>
-            <ellipse cx="32" cy="8" rx="12.8" ry="3.0" class="mk-leaf"/>
-            <path d="M19.2 10.2V13.9A12.8 3 0 0 0 44.8 13.9V10.2A12.8 3 0 0 1 19.2 10.2Z" class="mk-leaf"/>
-            <path d="M19.2 16.1V19.8A12.8 3 0 0 0 44.8 19.8V16.1A12.8 3 0 0 1 19.2 16.1Z" class="mk-leaf"/>
-            <ellipse cx="14.5" cy="22.5" rx="10.6" ry="2.5" class="mk-leaf"/>
-            <path d="M3.9 24.5V27.8A10.6 2.5 0 0 0 25.1 27.8V24.5A10.6 2.5 0 0 1 3.9 24.5Z" class="mk-leaf"/>
-            <path d="M3.9 29.8V33.1A10.6 2.5 0 0 0 25.1 33.1V29.8A10.6 2.5 0 0 1 3.9 29.8Z" class="mk-leaf"/>
-            <ellipse cx="49.5" cy="22.5" rx="10.6" ry="2.5" class="mk-leaf"/>
-            <path d="M38.9 24.5V27.8A10.6 2.5 0 0 0 60.1 27.8V24.5A10.6 2.5 0 0 1 38.9 24.5Z" class="mk-leaf"/>
-            <path d="M38.9 29.8V33.1A10.6 2.5 0 0 0 60.1 33.1V29.8A10.6 2.5 0 0 1 38.9 29.8Z" class="mk-leaf"/>
-          </svg>
-          <span class="brand-wordmark"><strong>TreeDB</strong></span>
+          <img class="brand-logo brand-logo--light" src="./treedb-logo-light.svg" width="32" height="32" alt="" aria-hidden="true">
+          <img class="brand-logo brand-logo--dark" src="./treedb-logo-dark.svg" width="32" height="32" alt="" aria-hidden="true">
+          <span class="brand-wordmark">Tree<span class="brand-wordmark-db">DB</span></span>
         </a>
         <span class="brand-sep" aria-hidden="true">&times;</span>
         <a class="brand-sub" href="./" id="brand-reset" aria-label="Formal Papers Atlas home">Formal Papers</a>
@@ -57,6 +73,11 @@
           <span id="opfs-btn-label" class="tabular">OPFS Inspector</span>
         </button>
         <button id="resync-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" title="Clear browser OPFS cache and re-download the latest TreeDB index pack">Re-sync</button>
+        <div class="theme-switcher" id="theme-switcher" role="group" aria-label="Color theme">
+          <button class="theme-btn" type="button" data-theme-option="system" aria-pressed="true" title="Follow system color scheme">System</button>
+          <button class="theme-btn" type="button" data-theme-option="light" aria-pressed="false" title="Use light theme">Light</button>
+          <button class="theme-btn" type="button" data-theme-option="dark" aria-pressed="false" title="Use dark theme">Dark</button>
+        </div>
       </div>
     </div>
   </header>

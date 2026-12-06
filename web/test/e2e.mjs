@@ -18,7 +18,8 @@ const MIME = {
   ".gz": "application/gzip",
   ".log": "application/octet-stream",
   ".txt": "text/plain; charset=utf-8",
-  ".png": "image/png"
+  ".png": "image/png",
+  ".otf": "font/otf"
 };
 
 function parseArgs(argv) {
