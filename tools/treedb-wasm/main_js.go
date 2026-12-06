@@ -86,6 +86,17 @@ func intField(a js.Value, key string, def int) int {
 	return def
 }
 
+func uint64Field(a js.Value, key string) uint64 {
+	v := a.Get(key)
+	if v.Type() == js.TypeNumber {
+		f := v.Float()
+		if f > 0 {
+			return uint64(f)
+		}
+	}
+	return 0
+}
+
 type readResult struct {
 	data []byte
 	err  error
@@ -258,6 +269,7 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 		q := searchdb.SearchQuery{
 			Q:            stringField(a, "q", ""),
 			Area:         stringField(a, "area", ""),
+			Subarea:      stringField(a, "subarea", ""),
 			Kind:         stringField(a, "kind", ""),
 			MegaOnly:     boolField(a, "megaOnly"),
 			CarriersOnly: boolField(a, "carriersOnly"),
@@ -278,6 +290,50 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 			return eng, null, errors.New("module parameter is required")
 		}
 		res, err := eng.Module(mod)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "atlas":
+		res, err := eng.Atlas()
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "areaDetail":
+		area := stringField(a, "area", "")
+		if area == "" {
+			return eng, null, errors.New("area parameter is required")
+		}
+		subarea := stringField(a, "subarea", "")
+		res, err := eng.AreaDetail(area, subarea)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "paper":
+		id := stringField(a, "id", "")
+		if id == "" {
+			return eng, null, errors.New("id parameter is required")
+		}
+		limit := intField(a, "limit", 60)
+		res, err := eng.PaperDetail(id, limit)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "randomMega":
+		area := stringField(a, "area", "")
+		seed := uint64Field(a, "seed")
+		res, err := eng.RandomMega(area, seed)
 		if err != nil {
 			return eng, null, err
 		}

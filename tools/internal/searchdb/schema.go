@@ -1,7 +1,9 @@
 package searchdb
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"sort"
 	"strconv"
@@ -23,6 +25,7 @@ const (
 
 var (
 	KeyManifest   = []byte("meta:manifest")
+	KeyAtlas      = []byte("meta:atlas")
 	KeyMegaAll    = []byte("mega:all")
 	KeyCarrierAll = []byte("carrier:all")
 )
@@ -86,6 +89,7 @@ type DeclRecord struct {
 type SearchQuery struct {
 	Q            string `json:"q"`
 	Area         string `json:"area,omitempty"`
+	Subarea      string `json:"subarea,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	MegaOnly     bool   `json:"megaOnly,omitempty"`
 	CarriersOnly bool   `json:"carriersOnly,omitempty"`
@@ -124,6 +128,69 @@ type ModuleResult struct {
 	Decls  []DeclRecord `json:"decls"`
 }
 
+// SubareaSummary summarizes a canonical L2 subarea inside an AreaAtlasEntry.
+type SubareaSummary struct {
+	Name         string `json:"name"`
+	Decls        int    `json:"decls"`
+	Megatheorems int    `json:"megatheorems"`
+	Papers       int    `json:"papers"`
+}
+
+// AreaAtlasEntry describes a top-level mathematical area for the Atlas view.
+type AreaAtlasEntry struct {
+	Name         string           `json:"name"`
+	Description  string           `json:"description,omitempty"`
+	Decls        int              `json:"decls"`
+	Files        int              `json:"files"`
+	Megatheorems int              `json:"megatheorems"`
+	Papers       int              `json:"papers"`
+	Subareas     []SubareaSummary `json:"subareas"`
+}
+
+// PaperSummary describes a deduplicated cited work across PaperLib declarations.
+type PaperSummary struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Authors      string   `json:"authors,omitempty"`
+	Year         int      `json:"year,omitempty"`
+	DOI          string   `json:"doi,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	Area         string   `json:"area,omitempty"`
+	Subareas     []string `json:"subareas,omitempty"`
+	Modules      []string `json:"modules,omitempty"`
+	Decls        int      `json:"decls"`
+	Megatheorems int      `json:"megatheorems"`
+}
+
+// AtlasData is stored under meta:atlas and returned by Engine.Atlas.
+type AtlasData struct {
+	Areas    []AreaAtlasEntry `json:"areas"`
+	Featured []DeclRecord     `json:"featured"`
+}
+
+// AreaDetailResult is returned by Engine.AreaDetail.
+type AreaDetailResult struct {
+	Area      AreaAtlasEntry `json:"area"`
+	Papers    []PaperSummary `json:"papers"`
+	Landmarks []DeclRecord   `json:"landmarks"`
+	ElapsedMS float64        `json:"elapsedMs"`
+}
+
+// PaperDetailResult is returned by Engine.PaperDetail.
+type PaperDetailResult struct {
+	Paper     PaperSummary `json:"paper"`
+	Decls     []DeclRecord `json:"decls"`
+	Total     int          `json:"total"`
+	ElapsedMS float64      `json:"elapsedMs"`
+}
+
+// RandomMegaResult is returned by Engine.RandomMega.
+type RandomMegaResult struct {
+	Decl       *DeclRecord `json:"decl"`
+	TotalMegas int         `json:"totalMegas"`
+	ElapsedMS  float64     `json:"elapsedMs"`
+}
+
 func KeyDeclBlock(blockID uint32) []byte {
 	k := make([]byte, 5+4)
 	copy(k, "dblk:")
@@ -146,12 +213,59 @@ func KeyArea(area string) []byte {
 	return []byte("area:" + area)
 }
 
+func KeySubarea(area, subarea string) []byte {
+	return []byte("subarea:" + area + "/" + subarea)
+}
+
+func KeyAreaPapers(area string) []byte {
+	return []byte("area_papers:" + area)
+}
+
+func KeyPaperMeta(paperID string) []byte {
+	return []byte("paper_meta:" + paperID)
+}
+
+func KeyPaperDecls(paperID string) []byte {
+	return []byte("paper_decls:" + paperID)
+}
+
 func KeyKind(kind string) []byte {
 	return []byte("kind:" + kind)
 }
 
 func KeyMod(module string) []byte {
 	return []byte("mod:" + module)
+}
+
+// PaperID computes a deterministic compact identifier (`p_<10hex>`) for a
+// bibliographic reference, keyed by normalized DOI when present or otherwise
+// normalized Title+Year (falling back to URL).
+func PaperID(ref leanparse.Ref) string {
+	var canonical string
+	if doi := strings.ToLower(strings.TrimSpace(ref.DOI)); doi != "" {
+		canonical = "doi:" + doi
+	} else if title := normalizePaperTitle(ref.Title); title != "" {
+		canonical = "title:" + title + "|" + strconv.Itoa(ref.Year)
+	} else if url := strings.ToLower(strings.TrimSpace(ref.URL)); url != "" {
+		canonical = "url:" + url
+	} else {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return "p_" + hex.EncodeToString(sum[:5])
+}
+
+func normalizePaperTitle(s string) string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(s)))
+	return strings.Join(fields, " ")
+}
+
+func populateRefPaperIDs(refs []leanparse.Ref) {
+	for i := range refs {
+		if refs[i].PaperID == "" {
+			refs[i].PaperID = PaperID(refs[i])
+		}
+	}
 }
 
 // EncodePostings encodes a strictly increasing uint32 slice using varint deltas.
