@@ -39,44 +39,57 @@ let lastStatusPushAt = 0;
 
 const utf8Decoder = new TextDecoder("utf-8");
 
+function isTransientLockError(err) {
+    const code = err?.code || "";
+    const domName = err?.domName || err?.name || "";
+    const msg = err?.message || String(err);
+    return (
+        code === "EBUSY" ||
+        domName === "NoModificationAllowedError" ||
+        /already has an owner|Access Handles cannot be created/i.test(msg)
+    );
+}
+
 function classifyError(err) {
     const code = err?.code || "";
     const domName = err?.domName || err?.name || "";
     const msg = err?.message || String(err);
 
+    if (isTransientLockError(err)) {
+        return {
+            code: "OPFS_BUSY",
+            message: `Another tab currently holds the TreeDB OPFS lock for this index. Close duplicate tabs and retry. (${msg})`
+        };
+    }
     if (code === "ENOSPC" || domName === "QuotaExceededError" || /quota/i.test(msg)) {
         return {
             code: "QUOTA_EXCEEDED",
-            message: "Browser storage quota exceeded while unpacking the TreeDB index into OPFS. Free disk space or clear cached site data and retry."
-        };
-    }
-    if (
-        code === "ENOSYS" ||
-        code === "EACCES" ||
-        domName === "NotSupportedError" ||
-        domName === "SecurityError" ||
-        domName === "NotAllowedError" ||
-        /createSyncAccessHandle|OPFS|getDirectory|Web Locks|DecompressionStream/i.test(msg)
-    ) {
-        return {
-            code: "OPFS_UNAVAILABLE",
-            message: "Origin Private File System (OPFS) synchronous access is unavailable in this browser context. Use a modern non-incognito browser over HTTPS or localhost."
-        };
-    }
-    if (code === "EBUSY" || /already has an owner/i.test(msg)) {
-        return {
-            code: "OPFS_BUSY",
-            message: "Another tab currently holds the TreeDB OPFS lock for this index. Close duplicate tabs and retry."
+            message: `Browser storage quota exceeded while caching the TreeDB index in OPFS. Free disk space or clear cached site data and retry. (${msg})`
         };
     }
     if (err?.customCode) {
         return { code: err.customCode, message: msg };
+    }
+    if (
+        code === "ENOSYS" ||
+        domName === "NotSupportedError" ||
+        domName === "SecurityError" ||
+        /createSyncAccessHandle is not a function|getDirectory is unavailable|Web Locks|DecompressionStream/i.test(msg)
+    ) {
+        return {
+            code: "OPFS_UNAVAILABLE",
+            message: `Origin Private File System (OPFS) synchronous access is unavailable in this browser context. Use a modern non-incognito browser over HTTPS or localhost. (${msg})`
+        };
     }
     return { code: "WORKER_ERROR", message: msg };
 }
 
 function makeCodedError(customCode, message) {
     return Object.assign(new Error(message), { customCode });
+}
+
+function sleepMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 async function ensureMount(storeName) {
@@ -87,9 +100,22 @@ async function ensureMount(storeName) {
         }
         return mount;
     }
-    mount = await installOPFS(target);
-    mountedStore = target;
-    return mount;
+    // Retry briefly on transient reload races while the previous page's Worker tears down.
+    let lastErr;
+    for (let attempt = 0; attempt < 10; attempt++) {
+        try {
+            mount = await installOPFS(target);
+            mountedStore = target;
+            return mount;
+        } catch (err) {
+            lastErr = err;
+            if (!isTransientLockError(err) || attempt === 9) {
+                throw err;
+            }
+            await sleepMs(250);
+        }
+    }
+    throw lastErr;
 }
 
 function ensureWasm() {
@@ -742,10 +768,23 @@ async function initRangeCache(remoteSegments, blockSize, pruneStale) {
         if (typeof cacheFile.createSyncAccessHandle !== "function") {
             throw makeCodedError("OPFS_UNAVAILABLE", "OPFS createSyncAccessHandle is unavailable");
         }
-        const cacheHandle = await cacheFile.createSyncAccessHandle();
+        const openSyncRetry = async fh => {
+            let last;
+            for (let attempt = 0; attempt < 8; attempt++) {
+                try {
+                    return await fh.createSyncAccessHandle();
+                } catch (err) {
+                    last = err;
+                    if (!isTransientLockError(err) || attempt === 7) throw err;
+                    await sleepMs(200);
+                }
+            }
+            throw last;
+        };
+        const cacheHandle = await openSyncRetry(cacheFile);
         let bitsHandle;
         try {
-            bitsHandle = await bitsFile.createSyncAccessHandle();
+            bitsHandle = await openSyncRetry(bitsFile);
         } catch (err) {
             try { cacheHandle.close(); } catch (_) {}
             throw err;
