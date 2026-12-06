@@ -1,0 +1,12 @@
+{
+  "name": "formal-papers-treedb-dev",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "formal-papers.treedb.dev",
+      "custom_domain": true
+    }
+  ]
+}
